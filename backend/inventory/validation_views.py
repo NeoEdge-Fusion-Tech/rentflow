@@ -17,7 +17,7 @@ from rest_framework.views import APIView
 
 from users.permissions import CanUseValidator
 
-from .models import Booking, BookingItemUnit, HandoverCheck
+from .models import Booking, BookingItemUnit, HandoverCheck, ProductUnit
 from .serializers import HandoverCheckSerializer
 
 VISIBLE_STATUSES = ["confirmed", "picked_up", "returned", "returned_incomplete"]
@@ -290,5 +290,89 @@ class ValidationBookingDetailView(APIView):
                 "note_for_org": booking.note_for_org,
                 "counts": _unit_counts(booking),
                 "items": items,
+            }
+        )
+
+
+class ValidationLookupView(APIView):
+    """
+    GET ?code=<serial or bulk code>
+
+    Which open bookings a scanned unit belongs to, so the validator can jump
+    straight to the right booking and unit. Lists only lines that can be
+    checked out or checked in right now: units already out first (they're
+    coming back), then by pickup date.
+    """
+
+    permission_classes = [permissions.IsAuthenticated, CanUseValidator]
+
+    def get(self, request):
+        user = request.user
+        code = (request.query_params.get("code") or "").strip()
+        if not code:
+            return Response({"error": "Scan or enter a code."}, status=400)
+        if not user.organization_id:
+            return Response({"error": "No organization."}, status=400)
+
+        units = list(
+            ProductUnit.objects.filter(
+                product__organization_id=user.organization_id,
+                serial_number__iexact=code,
+            ).select_related("product")
+        )
+        if not units:
+            return Response(
+                {"error": f'No item with code "{code}" on this account.'},
+                status=404,
+            )
+        unit = units[0]
+
+        lines = (
+            BookingItemUnit.objects.filter(
+                product_unit=unit,
+                booking_item__booking__organization_id=user.organization_id,
+                booking_item__booking__status__in=VISIBLE_STATUSES,
+            )
+            .select_related("booking_item__booking__client")
+            .order_by("booking_item__booking__pickup_date")
+        )
+        matches = []
+        for bu in lines:
+            booking = bu.booking_item.booking
+            returned = bu.quantity_returned_good + bu.quantity_returned_damaged
+            can_out = (
+                booking.status in CHECK_OUT_STATUSES
+                and bu.quantity_picked_up < bu.quantity
+            )
+            can_in = bu.quantity_picked_up > returned
+            if not (can_out or can_in):
+                continue
+            matches.append(
+                {
+                    "booking_id": booking.booking_id,
+                    "booking_item_unit_id": bu.booking_item_unit_id,
+                    "booking_title": booking.booking_title,
+                    "client_name": _client_name(booking),
+                    "pickup_date": booking.pickup_date,
+                    "return_date": booking.return_date,
+                    "can_check_out": can_out,
+                    "can_check_in": can_in,
+                    # Only one thing to do: the app opens it directly.
+                    "mode": (
+                        "check_in"
+                        if can_in and not can_out
+                        else "check_out" if can_out and not can_in else None
+                    ),
+                }
+            )
+        matches.sort(key=lambda m: not m["can_check_in"])  # stable: keeps date order
+
+        return Response(
+            {
+                "serial_number": unit.serial_number,
+                "product_name": unit.product.name,
+                "unit_name": unit.name,
+                "unit_type": unit.unit_type,
+                "matches": matches,
             }
         )

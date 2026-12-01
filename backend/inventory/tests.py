@@ -518,6 +518,75 @@ class ValidatorAppTests(KitTestCase):
         self.assertEqual(user_with("x1").get(url).status_code, 403)
 
 
+class ValidatorScanLookupTests(KitTestCase):
+    """Scanning a code in the validator finds the booking(s) it belongs to."""
+
+    url = "/api/inventory/validation/lookup/"
+
+    def test_single_open_booking_opens_check_out(self):
+        bu = self.book(self.make_unit("CAM-1"))
+        res = self.api.get(self.url, {"code": "cam-1"}).json()  # any case
+        self.assertEqual(res["serial_number"], "CAM-1")
+        self.assertEqual(len(res["matches"]), 1)
+        m = res["matches"][0]
+        self.assertEqual(m["booking_id"], bu.booking_item.booking_id)
+        self.assertEqual(m["booking_item_unit_id"], bu.booking_item_unit_id)
+        self.assertEqual(m["mode"], "check_out")
+
+    def test_unit_that_is_out_suggests_check_in_first(self):
+        unit = self.make_unit("CAM-2")
+        out = self.book(unit)
+        self.scan(
+            serial_number="CAM-2",
+            action="pickup",
+            booking_item_unit_id=out.booking_item_unit_id,
+        )
+        upcoming = self.book(unit)
+        Booking.objects.filter(pk=upcoming.booking_item.booking_id).update(
+            pickup_date=timezone.now() + timezone.timedelta(days=3)
+        )
+        matches = self.api.get(self.url, {"code": "CAM-2"}).json()["matches"]
+        self.assertEqual(
+            [(m["booking_item_unit_id"], m["mode"]) for m in matches],
+            [
+                (out.booking_item_unit_id, "check_in"),
+                (upcoming.booking_item_unit_id, "check_out"),
+            ],
+        )
+
+    def test_partly_out_bulk_lets_the_user_choose(self):
+        bu = self.book(self.make_unit("CHAIR", unit_type="bulk", quantity=10), 10)
+        self.scan(
+            serial_number="CHAIR",
+            action="pickup",
+            quantity=4,
+            booking_item_unit_id=bu.booking_item_unit_id,
+        )
+        m = self.api.get(self.url, {"code": "CHAIR"}).json()["matches"][0]
+        self.assertTrue(m["can_check_out"] and m["can_check_in"])
+        self.assertIsNone(m["mode"])
+
+    def test_finished_bookings_and_unknown_codes(self):
+        bu = self.book(self.make_unit("CAM-3"))
+        Booking.objects.filter(pk=bu.booking_item.booking_id).update(status="returned")
+        res = self.api.get(self.url, {"code": "CAM-3"}).json()
+        self.assertEqual(res["product_name"], self.product.name)
+        self.assertEqual(res["matches"], [])
+
+        self.assertEqual(self.api.get(self.url, {"code": "NOPE"}).status_code, 404)
+        self.assertEqual(self.api.get(self.url).status_code, 400)
+
+    def test_other_organizations_units_are_invisible(self):
+        other = Organization.objects.create(name="Other")
+        product = Product.objects.create(
+            organization=other,
+            category=ProductCategory.objects.create(organization=other, name="X"),
+            name="Theirs",
+        )
+        ProductUnit.objects.create(product=product, serial_number="THEIRS-1")
+        self.assertEqual(self.api.get(self.url, {"code": "THEIRS-1"}).status_code, 404)
+
+
 class StockLocationTests(KitTestCase):
     def test_location_is_saved_listed_and_shown_to_validator(self):
         unit = self.booth()

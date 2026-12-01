@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   AlertCircle,
   AlertTriangle,
@@ -11,6 +11,7 @@ import {
   Clock,
   MapPin,
   Phone,
+  ScanLine,
   X,
 } from "lucide-react";
 import { ProductService, ValidationService } from "../../api";
@@ -22,7 +23,8 @@ import {
   type ChecklistPrompt,
 } from "../../components/HandoverChecklist";
 import type { HandoverCheck } from "../../types";
-import { bookingPhase, TONE } from "./index";
+import { bookingPhase, TONE, unitLink } from "./index";
+import { ScanSheet } from "../../components/ScanSheet";
 
 const fmt = (iso?: string | null) =>
   iso
@@ -44,6 +46,19 @@ const ISSUE_LABEL: Record<string, string> = {
 
 type Mode = "check_out" | "check_in";
 
+/** The one thing that can be done with a unit now, if there's only one. */
+const onlyMode = (unit: any): Mode | null =>
+  unit.can_check_in && !unit.can_check_out
+    ? "check_in"
+    : unit.can_check_out && !unit.can_check_in
+      ? "check_out"
+      : null;
+
+const allUnits = (booking: any) =>
+  booking.items.flatMap((item: any) =>
+    item.units.map((unit: any) => ({ item, unit })),
+  );
+
 /** One booking: what was booked, unit by unit, with check out / check in. */
 export function BookingValidation() {
   const { id } = useParams();
@@ -57,6 +72,83 @@ export function BookingValidation() {
     item: any;
     mode: Mode;
   } | null>(null);
+  const [params, setParams] = useSearchParams();
+  const [scanning, setScanning] = useState(false);
+  // Came here by scanning: after each check, go straight back to scanning.
+  const [scanFlow, setScanFlow] = useState(params.get("scan") === "1");
+  const [highlight, setHighlight] = useState<number | null>(null);
+  const openedFromLink = useRef(false);
+
+  const focusUnit = (buId: number) => {
+    setHighlight(buId);
+    setTimeout(
+      () =>
+        document
+          .getElementById(`unit-${buId}`)
+          ?.scrollIntoView({ behavior: "smooth", block: "center" }),
+      50,
+    );
+  };
+
+  // Arrived from a scan (?unit=…&mode=…): open that unit once.
+  useEffect(() => {
+    if (!booking || openedFromLink.current) return;
+    const buId = Number(params.get("unit"));
+    if (!buId) return;
+    openedFromLink.current = true;
+    const hit = allUnits(booking).find(
+      (x: any) => x.unit.booking_item_unit_id === buId,
+    );
+    const mode = params.get("mode") as Mode | null;
+    if (hit) {
+      focusUnit(buId);
+      const allowed =
+        mode === "check_in" ? hit.unit.can_check_in : hit.unit.can_check_out;
+      if (mode && allowed) setAction({ ...hit, mode });
+    }
+    // Don't reopen it on refresh.
+    const next = new URLSearchParams(params);
+    ["unit", "mode", "scan"].forEach((k) => next.delete(k));
+    setParams(next, { replace: true });
+  }, [booking]);
+
+  /** Scan inside this booking: find the unit here, or say where it is. */
+  const findInBooking = async (code: string) => {
+    const c = code.trim().toLowerCase();
+    const hit = allUnits(booking).find(
+      (x: any) => (x.unit.serial_number || "").toLowerCase() === c,
+    );
+    if (hit) {
+      const mode = onlyMode(hit.unit);
+      if (!hit.unit.can_check_out && !hit.unit.can_check_in)
+        return `${hit.item.product_name} (${hit.unit.serial_number}) is already checked in.`;
+      setScanning(false);
+      focusUnit(hit.unit.booking_item_unit_id);
+      if (mode) setAction({ ...hit, mode });
+      return null;
+    }
+    try {
+      const res = await ValidationService.lookup(code);
+      const other = res.data.matches[0];
+      if (other && res.data.matches.length === 1) {
+        if (
+          window.confirm(
+            `${res.data.product_name} (${res.data.serial_number}) isn't on this booking. It's on #${other.booking_id} for ${other.client_name}. Open that booking?`,
+          )
+        ) {
+          setScanning(false);
+          openedFromLink.current = false;
+          navigate(
+            unitLink(other.booking_id, other.booking_item_unit_id, other.mode),
+          );
+        }
+        return null;
+      }
+      return `${res.data.product_name} (${res.data.serial_number}) isn't on this booking.`;
+    } catch (err: any) {
+      return err.response?.data?.error || "Couldn't look up that code.";
+    }
+  };
 
   const load = async () => {
     try {
@@ -73,6 +165,7 @@ export function BookingValidation() {
 
   useEffect(() => {
     setIsLoading(true);
+    openedFromLink.current = false;
     load();
   }, [id]);
 
@@ -145,6 +238,16 @@ export function BookingValidation() {
             </p>
           )}
         </div>
+        <button
+          type="button"
+          onClick={() => {
+            setScanFlow(true);
+            setScanning(true);
+          }}
+          className="shrink-0 h-11 px-4 flex items-center gap-2 rounded-xl bg-brand-primary text-brand-accent font-bold text-sm shadow-md shadow-brand-primary/20"
+        >
+          <ScanLine className="w-4 h-4" /> Scan
+        </button>
       </div>
 
       {/* Booking details */}
@@ -225,7 +328,11 @@ export function BookingValidation() {
               <UnitCard
                 key={unit.booking_item_unit_id}
                 unit={unit}
-                onAction={(mode) => setAction({ unit, item, mode })}
+                highlight={highlight === unit.booking_item_unit_id}
+                onAction={(mode) => {
+                  setScanFlow(false);
+                  setAction({ unit, item, mode });
+                }}
               />
             ))}
           </div>
@@ -243,6 +350,20 @@ export function BookingValidation() {
             setAction(null);
             showNotification(message, warn ? "warning" : "success");
             load();
+            // Keep the scanning rhythm: next item.
+            if (scanFlow && !warn) setScanning(true);
+          }}
+        />
+      )}
+
+      {scanning && (
+        <ScanSheet
+          title={`Booking #${booking.booking_id}`}
+          hint={`Scan the next item for ${booking.client_name}. ${booking.counts.checked_out}/${booking.counts.booked} out · ${booking.counts.checked_in}/${booking.counts.booked} in.`}
+          onCode={findInBooking}
+          onClose={() => {
+            setScanning(false);
+            setScanFlow(false);
           }}
         />
       )}
@@ -252,9 +373,11 @@ export function BookingValidation() {
 
 function UnitCard({
   unit,
+  highlight,
   onAction,
 }: {
   unit: any;
+  highlight?: boolean;
   onAction: (mode: Mode) => void;
   key?: number;
 }) {
@@ -272,7 +395,15 @@ function UnitCard({
   );
 
   return (
-    <div className="p-4 bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-soft)] space-y-3">
+    <div
+      id={`unit-${unit.booking_item_unit_id}`}
+      className={cn(
+        "p-4 bg-[var(--bg-surface)] rounded-2xl border space-y-3 transition-shadow",
+        highlight
+          ? "border-brand-primary ring-4 ring-brand-primary/15"
+          : "border-[var(--border-soft)]",
+      )}
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="font-bold text-[var(--text-main)]">

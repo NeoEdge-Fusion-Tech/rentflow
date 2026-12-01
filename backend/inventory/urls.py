@@ -14,7 +14,11 @@ from .views import (
     HandoverCheckViewSet,
 )
 
-from .validation_views import ValidationBookingDetailView, ValidationBookingListView
+from .validation_views import (
+    ValidationBookingDetailView,
+    ValidationBookingListView,
+    ValidationLookupView,
+)
 
 router = DefaultRouter()
 router.register(r"categories", ProductCategoryViewSet)
@@ -33,6 +37,11 @@ urlpatterns = [
         "validation/bookings/",
         ValidationBookingListView.as_view(),
         name="validation-bookings",
+    ),
+    path(
+        "validation/lookup/",
+        ValidationLookupView.as_view(),
+        name="validation-lookup",
     ),
     path(
         "validation/bookings/<int:pk>/",

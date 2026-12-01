@@ -6,12 +6,15 @@ import {
   Calendar,
   ChevronLeft,
   ChevronRight,
+  ArrowDownToLine,
+  ArrowUpFromLine,
   Package,
   ScanLine,
   Search,
   X,
 } from "lucide-react";
 import { ValidationService } from "../../api";
+import { ScanSheet } from "../../components/ScanSheet";
 import { cn } from "@/src/utils";
 
 const toISODate = (d: Date) =>
@@ -59,6 +62,16 @@ export function bookingPhase(b: {
   return { label: "Out · to check in", tone: "indigo" };
 }
 
+/** Booking page URL that opens one unit, and its sheet when `mode` is set. */
+export const unitLink = (
+  bookingId: number,
+  bookingItemUnitId: number,
+  mode?: string | null,
+) =>
+  `/validation/${bookingId}?unit=${bookingItemUnitId}${
+    mode ? `&mode=${mode}` : ""
+  }&scan=1`;
+
 /** Filter chips; values match the API's `phase` param. */
 const PHASE_FILTERS = [
   { value: null, label: "All" },
@@ -96,6 +109,28 @@ export function Validation() {
   const phase = params.get("phase");
 
   const [query, setQuery] = useState(search);
+  const [scanning, setScanning] = useState(false);
+  const [lookup, setLookup] = useState<any>(null);
+
+  /** Scanned code → its open booking. One match opens it directly. */
+  const findCode = async (code: string) => {
+    setLookup(null);
+    try {
+      const res = await ValidationService.lookup(code);
+      const { matches } = res.data;
+      if (matches.length === 1) {
+        const m = matches[0];
+        navigate(unitLink(m.booking_id, m.booking_item_unit_id, m.mode));
+        return null;
+      }
+      if (matches.length === 0)
+        return `${res.data.product_name} (${res.data.serial_number}) isn't waiting to be checked out or in on any booking.`;
+      setLookup(res.data);
+      return null;
+    } catch (err: any) {
+      return err.response?.data?.error || "Couldn't look up that code.";
+    }
+  };
   const [bookings, setBookings] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -177,15 +212,83 @@ export function Validation() {
         <div className="w-11 h-11 bg-brand-primary/10 rounded-2xl flex items-center justify-center shrink-0">
           <ScanLine className="w-6 h-6 text-brand-primary" />
         </div>
-        <div>
+        <div className="flex-1 min-w-0">
           <h1 className="text-2xl font-bold text-[var(--text-main)]">
             Validator
           </h1>
           <p className="text-sm text-[var(--text-muted)]">
-            Check equipment out at pickup and back in on return.
+            Scan an item or pick a booking to check equipment out and back in.
           </p>
         </div>
       </div>
+
+      <div className="px-4 sm:px-0">
+        <button
+          type="button"
+          onClick={() => {
+            setLookup(null);
+            setScanning(true);
+          }}
+          className="w-full h-14 flex items-center justify-center gap-2 rounded-2xl bg-brand-primary text-brand-accent font-black text-sm uppercase tracking-widest shadow-lg shadow-brand-primary/20 hover:opacity-90 transition-opacity"
+        >
+          <ScanLine className="w-5 h-5" /> Scan item
+        </button>
+      </div>
+
+      {scanning && (
+        <ScanSheet
+          title="Find the booking"
+          hint="Scan or type an item's code to open the booking it's going out on or coming back from."
+          onCode={findCode}
+          onClose={() => setScanning(false)}
+        >
+          {lookup && (
+            <div className="space-y-2">
+              <p className="text-sm text-[var(--text-main)]">
+                <span className="font-bold">{lookup.product_name}</span>{" "}
+                <span className="text-[var(--text-muted)]">
+                  ({lookup.serial_number}) is on {lookup.matches.length}{" "}
+                  bookings. Which one?
+                </span>
+              </p>
+              {lookup.matches.map((m: any) => (
+                <button
+                  key={m.booking_item_unit_id}
+                  type="button"
+                  onClick={() =>
+                    navigate(
+                      unitLink(m.booking_id, m.booking_item_unit_id, m.mode),
+                    )
+                  }
+                  className="w-full text-left p-3 rounded-2xl border border-[var(--border-soft)] hover:border-brand-primary/50 bg-[var(--bg-app)] flex items-center gap-3"
+                >
+                  {m.can_check_in ? (
+                    <ArrowDownToLine className="w-5 h-5 shrink-0 text-indigo-500" />
+                  ) : (
+                    <ArrowUpFromLine className="w-5 h-5 shrink-0 text-brand-primary" />
+                  )}
+                  <span className="flex-1 min-w-0">
+                    <span className="block font-bold text-sm text-[var(--text-main)] truncate">
+                      {m.client_name}{" "}
+                      <span className="text-[var(--text-muted)] font-medium">
+                        #{m.booking_id}
+                      </span>
+                    </span>
+                    <span className="block text-xs text-[var(--text-muted)]">
+                      {m.can_check_in && m.can_check_out
+                        ? "Partly out"
+                        : m.can_check_in
+                          ? `Out · back ${fmtDayTime(m.return_date)}`
+                          : `Going out ${fmtDayTime(m.pickup_date)}`}
+                    </span>
+                  </span>
+                  <ArrowRight className="w-4 h-4 text-[var(--text-muted)]" />
+                </button>
+              ))}
+            </div>
+          )}
+        </ScanSheet>
+      )}
 
       <div className="px-4 sm:px-0 space-y-3">
         <div className="relative">

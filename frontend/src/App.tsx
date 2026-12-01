@@ -10,6 +10,7 @@ import {
   Route,
   useLocation,
   useNavigate,
+  Navigate,
 } from "react-router-dom";
 import { Sidebar } from "./components/Sidebar";
 import { isValidatorOnly } from "./context/usePermissions";
@@ -30,7 +31,6 @@ import { GeneralExpenses } from "./pages/GeneralExpenses";
 import { TaskChecklist } from "./pages/TaskChecklist";
 import { Support } from "./pages/Support";
 import { Payments } from "./pages/Payments";
-import { Scanner } from "./pages/Scanner";
 import { Settings } from "./pages/Settings";
 import { BookingSettings } from "./pages/BookingSettings";
 import { Validation } from "./pages/Validation";
@@ -567,7 +567,11 @@ function AppLayout() {
               <Route path="/task-checklist" element={<TaskChecklist />} />
               <Route path="/support" element={<Support />} />
               <Route path="/payments" element={<Payments />} />
-              <Route path="/scanner" element={<Scanner />} />
+              {/* The scanner now lives inside the Validator. */}
+              <Route
+                path="/scanner"
+                element={<Navigate to="/validation" replace />}
+              />
               <Route path="/settings" element={<Settings />} />
               <Route path="/rental-settings" element={<BookingSettings />} />
               <Route path="/validation" element={<Validation />} />

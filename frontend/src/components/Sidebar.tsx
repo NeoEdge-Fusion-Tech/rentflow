@@ -6,7 +6,6 @@ import {
   Users,
   Calendar,
   CreditCard,
-  QrCode,
   Settings,
   LogOut,
   Menu,
@@ -62,7 +61,6 @@ const navItems = [
   { icon: MessageSquare, label: "Feedback Forms", path: "/feedback-forms" },
   { icon: ListChecks, label: "Task Checklist", path: "/task-checklist" },
   { icon: CreditCard, label: "Payments", path: "/payments" },
-  { icon: QrCode, label: "Scanner", path: "/scanner" },
   { icon: ScanLine, label: "Validator", path: "/validation" },
   { icon: HelpCircle, label: "Help & Support", path: "/support" },
   { icon: Calendar, label: "Booking Settings", path: "/rental-settings" },
@@ -264,12 +262,6 @@ export function Sidebar({
                 if (
                   item.label === "Projects" &&
                   !hasPermission("events", "read")
-                ) {
-                  return false;
-                }
-                if (
-                  item.label === "Scanner" &&
-                  currentUser?.has_booking === false
                 ) {
                   return false;
                 }

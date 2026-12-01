@@ -364,6 +364,13 @@ export const ValidationService = {
       method: "get",
       url: `/inventory/validation/bookings/${id}/`,
     }),
+  /** Open bookings a scanned serial / bulk code belongs to. */
+  lookup: (code: string) =>
+    api.request({
+      method: "get",
+      url: "/inventory/validation/lookup/",
+      params: { code },
+    }),
 };
 
 /** Accessory checklists completed at check out / check in. */
