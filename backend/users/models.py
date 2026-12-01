@@ -502,6 +502,11 @@ class GlobalConfig(models.Model):
     max_organizations_per_user = models.IntegerField(
         default=5, help_text="Maximum number of businesses a single user can create."
     )
+    annual_report_emails_enabled = models.BooleanField(
+        default=True,
+        help_text="Email organizations their annual financial and inventory "
+        "reports when the year closes. Reports are generated either way.",
+    )
 
     class Meta:
         verbose_name = "Global Configuration"

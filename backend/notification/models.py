@@ -15,6 +15,8 @@ class Notification(models.Model):
     )
     title = models.CharField(max_length=255, default="")
     message = models.TextField()
+    # Optional in-app path to open on click, e.g. "/reports?year=2026".
+    link = models.CharField(max_length=255, blank=True, default="")
     is_read = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     # Who triggered this notification

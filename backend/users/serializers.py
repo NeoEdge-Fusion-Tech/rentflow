@@ -20,7 +20,11 @@ from .models import (
 class GlobalConfigSerializer(serializers.ModelSerializer):
     class Meta:
         model = GlobalConfig
-        fields = ["free_tier_monthly_quota", "max_organizations_per_user"]
+        fields = [
+            "free_tier_monthly_quota",
+            "max_organizations_per_user",
+            "annual_report_emails_enabled",
+        ]
 
 
 # "Remember me" sessions: the refresh token lasts this long and is renewed
@@ -56,6 +60,17 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
 
             expire_if_due(org)
             data["subscription"] = subscription_state(org)
+
+        # JWT login doesn't go through django.contrib.auth.login(), so send
+        # the standard signal ourselves. Receivers include the annual report
+        # backup trigger (reports.signals).
+        from django.contrib.auth.signals import user_logged_in
+
+        user_logged_in.send(
+            sender=self.user.__class__,
+            request=self.context.get("request"),
+            user=self.user,
+        )
         return data
 
 

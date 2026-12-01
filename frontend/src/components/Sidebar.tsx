@@ -25,6 +25,7 @@ import {
   EyeOff,
   Download,
   BarChart3,
+  FileBarChart2,
 } from "lucide-react";
 import { Logo } from "./Logo";
 import { UserOrganizationSelector } from "./UserOrganizationSelector";
@@ -49,6 +50,7 @@ interface SidebarProps {
 const navItems = [
   { icon: LayoutDashboard, label: "Dashboard", path: "/dashboard" },
   { icon: BarChart3, label: "Analytics", path: "/analytics" },
+  { icon: FileBarChart2, label: "Reports", path: "/reports" },
   { icon: Package, label: "Inventory", path: "/inventory" },
   { icon: Users, label: "Clients", path: "/clients" },
   { icon: Truck, label: "Vendors", path: "/vendors" },
@@ -241,7 +243,7 @@ export function Sidebar({
                   return false;
                 }
                 if (
-                  item.label === "Analytics" &&
+                  (item.label === "Analytics" || item.label === "Reports") &&
                   currentUser?.role !== "admin" &&
                   !hasPermission("reports", "read")
                 ) {

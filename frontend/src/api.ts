@@ -713,6 +713,29 @@ export const AnalyticsService = {
     api.request({ method: "get", url: "/analytics/overview/", params }),
 };
 
+// Annual reports. Uses api.request (not api.get) to skip the GET cache:
+// opening a report changes the "unseen" list.
+export type AnnualReportType = "financial" | "inventory";
+
+export const ReportService = {
+  list: (params?: { year?: number | string; report_type?: string }) =>
+    api.request({ method: "get", url: "/reports/annual/", params }),
+  years: () => api.request({ method: "get", url: "/reports/annual/years/" }),
+  get: (id: number | string) =>
+    api.request({ method: "get", url: `/reports/annual/${id}/` }),
+  unseen: () => api.request({ method: "get", url: "/reports/annual/unseen/" }),
+  markViewed: (body: { ids?: number[]; year?: number }) =>
+    api.post("/reports/annual/mark_viewed/", body),
+  pdf: (id: number | string) =>
+    api.get(`/reports/annual/${id}/pdf/`, { responseType: "blob" }),
+  generate: (body: {
+    year: number;
+    organization?: number | string;
+    force?: boolean;
+    notify?: boolean;
+  }) => api.post("/reports/annual/generate/", body),
+};
+
 export const PublicFeedbackService = {
   getForm: (uuid: string) => api.get(`/feedback/public/${uuid}/`),
   submitResponse: (data: any) => api.post("/feedback/public/", data),

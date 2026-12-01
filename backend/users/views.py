@@ -58,8 +58,10 @@ class MeAPIView(APIView):
         org = getattr(request.user, "organization", None)
         if org is not None and not request.user.is_superuser:
             from .subscriptions import expire_if_due
+            from reports.services import maybe_generate_due_reports
 
             expire_if_due(org)
+            maybe_generate_due_reports(org)
         serializer = UserSerializer(request.user)
         return Response(serializer.data)
 

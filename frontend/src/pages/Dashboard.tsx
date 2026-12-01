@@ -31,6 +31,7 @@ import {
 } from "recharts";
 import { StatsService, AuthService, EventService, api } from "../api";
 import { RevenueDisplay } from "../components/RevenueDisplay";
+import { AnnualReportsBanner } from "../components/AnnualReportsBanner";
 import { useNotification } from "../context/NotificationContext";
 import { Link } from "react-router-dom";
 import { isProfileAllowed } from "../config/marketplaceAccess";
@@ -290,6 +291,8 @@ export function Dashboard() {
           </div>
         )}
       </div>
+
+      {!isAdmin && currentUser && <AnnualReportsBanner />}
 
       {!isAdmin && currentUser && isStoreAllowed && (
         <div className="bg-brand-primary/10 border border-brand-primary/20 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">

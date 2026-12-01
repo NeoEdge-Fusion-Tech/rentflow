@@ -51,6 +51,7 @@ INSTALLED_APPS = [
     "feedback",
     "analytics",
     "attachments",
+    "reports",
     "django_filters",
     "cloudinary_storage",
     "cloudinary",
@@ -272,6 +273,15 @@ SPECTACULAR_SETTINGS = {
 PAYSTACK_SECRET_KEY = config("PAYSTACK_SECRET_KEY", default="sk_test_mock_key")
 # Public base URL of this API, used for links in emails sent without a request.
 PUBLIC_API_BASE_URL = config("PUBLIC_API_BASE_URL", default="")
+
+# Web app base URL, used for links in emails (e.g. annual reports).
+FRONTEND_URL = config("FRONTEND_URL", default="https://getneoops.com").rstrip("/")
+# Shared secret for scheduled jobs. Vercel Cron sends it as
+# "Authorization: Bearer <CRON_SECRET>" when the env var is set.
+CRON_SECRET = config("CRON_SECRET", default="")
+# First year reported on automatically (cron / login). Earlier years can be
+# backfilled by a super admin or with `generate_annual_reports --year`.
+ANNUAL_REPORTS_FIRST_YEAR = config("ANNUAL_REPORTS_FIRST_YEAR", default=2026, cast=int)
 
 # Email Configuration
 EMAIL_VENDOR = config("EMAIL_VENDOR", default="resend")  # resend, ses, sendgrid

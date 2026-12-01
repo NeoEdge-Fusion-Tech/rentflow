@@ -80,6 +80,7 @@ import { FeedbackForms } from "./pages/FeedbackForms";
 import { PublicFeedback } from "./pages/PublicFeedback";
 import { Landing } from "./pages/Landing";
 import { Analytics } from "./pages/Analytics";
+import { ReportDetail, Reports } from "./pages/Reports";
 import { EventBudgetCalculator } from "./pages/EventBudgetCalculator";
 import { PublicRentals } from "./pages/PublicRentals";
 import { PublicRentalCheckout } from "./pages/PublicRentalCheckout";
@@ -170,10 +171,19 @@ function AppLayout() {
     }
 
     if (token) {
-      fetchNotifications();
-      fetchMe();
+      // After /me: loading the app can generate notifications (e.g. annual
+      // reports on the first visit of the year), so fetch them afterwards.
+      fetchMe().finally(fetchNotifications);
     }
   }, [location.pathname, navigate, isAuthRoute]);
+
+  // Other parts of the app ask the bell to reload (e.g. annual reports
+  // were just generated, opened or dismissed).
+  useEffect(() => {
+    const onRefresh = () => fetchNotifications();
+    window.addEventListener("notifications:refresh", onRefresh);
+    return () => window.removeEventListener("notifications:refresh", onRefresh);
+  }, []);
 
   const fetchNotifications = async () => {
     try {
@@ -416,6 +426,10 @@ function AppLayout() {
                         <div
                           key={notif.id}
                           onClick={async () => {
+                            if (notif.link) {
+                              setShowNotifications(false);
+                              navigate(notif.link);
+                            }
                             if (!notif.is_read) {
                               await NotificationService.markRead(notif.id);
                               fetchNotifications();
@@ -547,6 +561,8 @@ function AppLayout() {
               <Route path="/events/:id" element={<EventDetail />} />
               <Route path="/general-expenses" element={<GeneralExpenses />} />
               <Route path="/analytics" element={<Analytics />} />
+              <Route path="/reports" element={<Reports />} />
+              <Route path="/reports/:id" element={<ReportDetail />} />
               <Route path="/feedback-forms" element={<FeedbackForms />} />
               <Route path="/task-checklist" element={<TaskChecklist />} />
               <Route path="/support" element={<Support />} />
