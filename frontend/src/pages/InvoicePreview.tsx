@@ -22,6 +22,7 @@ import {
   AuthService,
   OrganizationService,
   ReceiptService,
+  readIssueResult,
 } from "../api";
 import { useNotification } from "../context/NotificationContext";
 import { PdfViewerModal } from "../components/PdfViewerModal";
@@ -78,7 +79,7 @@ export function InvoicePreview() {
   const handleDownload = async () => {
     if (!id) return;
     try {
-      const response = await InvoiceService.download(id);
+      const response = await InvoiceService.download(id, { issue: true });
       const url = window.URL.createObjectURL(new Blob([response.data]));
       const link = document.createElement("a");
       link.href = url;
@@ -89,6 +90,19 @@ export function InvoicePreview() {
       document.body.appendChild(link);
       link.click();
       link.remove();
+      const issued = readIssueResult(response);
+      if (issued.status) {
+        setInvoice((d: any) => d && { ...d, status: issued.status });
+        // Show the downloaded copy, which now reads "Issued".
+        setPdfUrl(
+          window.URL.createObjectURL(
+            new Blob([response.data], { type: "application/pdf" }),
+          ),
+        );
+        showNotification("Invoice marked as issued.", "success");
+      } else if (issued.blocked) {
+        showNotification(`Downloaded as a draft. ${issued.blocked}`, "warning");
+      }
     } catch (err) {
       console.error("Failed to download invoice", err);
       showNotification("Failed to download invoice", "error");

@@ -53,6 +53,7 @@ import {
   ReceiptService,
   PaymentService,
   AuthService,
+  readIssueResult,
 } from "../api";
 
 const extractErrorMessage = (e: any, defaultMsg = "An error occurred") => {
@@ -213,7 +214,7 @@ export function Bookings() {
     try {
       const response =
         docType === "invoice"
-          ? await InvoiceService.download(id)
+          ? await InvoiceService.download(id, { issue: action === "download" })
           : await ReceiptService.download(id);
 
       const blob = new Blob([response.data], { type: "application/pdf" });
@@ -232,6 +233,16 @@ export function Bookings() {
         link.click();
         link.remove();
         setTimeout(() => window.URL.revokeObjectURL(url), 10_000);
+        const issued = readIssueResult(response);
+        if (issued.status) {
+          showNotification("Invoice marked as issued.", "success");
+          if (selectedBooking) fetchBillingDocs(selectedBooking.booking_id);
+        } else if (issued.blocked) {
+          showNotification(
+            `Downloaded as a draft. ${issued.blocked}`,
+            "warning",
+          );
+        }
       }
     } catch (err) {
       console.error(`Failed to ${action} document`, err);

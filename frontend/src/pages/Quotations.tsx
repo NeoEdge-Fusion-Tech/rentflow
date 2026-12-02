@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/src/utils";
 import { useNotification } from "../context/NotificationContext";
-import { QuotationService, AuthService } from "../api";
+import { QuotationService, AuthService, readIssueResult } from "../api";
 import { RevenueDisplay } from "../components/RevenueDisplay";
 import { ActionMenu } from "../components/ActionMenu";
 import {
@@ -119,7 +119,9 @@ export function Quotations() {
 
   const handleDownload = async (quotation: any) => {
     try {
-      const response = await QuotationService.download(quotation.quotation_id);
+      const response = await QuotationService.download(quotation.quotation_id, {
+        issue: true,
+      });
       const url = window.URL.createObjectURL(new Blob([response.data]));
       const link = document.createElement("a");
       link.href = url;
@@ -130,6 +132,16 @@ export function Quotations() {
       document.body.appendChild(link);
       link.click();
       link.remove();
+      const issued = readIssueResult(response);
+      if (issued.status) {
+        showNotification(
+          `Quotation ${quotation.quotation_number} marked as sent.`,
+          "success",
+        );
+        fetchQuotations();
+      } else if (issued.blocked) {
+        showNotification(`Downloaded as a draft. ${issued.blocked}`, "warning");
+      }
     } catch (err) {
       console.error("Failed to download quotation", err);
       showNotification("Failed to download quotation", "error");

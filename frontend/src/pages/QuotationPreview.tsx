@@ -10,7 +10,12 @@ import {
   Copy,
   ArrowRightCircle,
 } from "lucide-react";
-import { QuotationService, AuthService, OrganizationService } from "../api";
+import {
+  QuotationService,
+  AuthService,
+  OrganizationService,
+  readIssueResult,
+} from "../api";
 import { useNotification } from "../context/NotificationContext";
 
 export function QuotationPreview() {
@@ -59,7 +64,7 @@ export function QuotationPreview() {
   const handleDownload = async () => {
     if (!id) return;
     try {
-      const response = await QuotationService.download(id);
+      const response = await QuotationService.download(id, { issue: true });
       const url = window.URL.createObjectURL(new Blob([response.data]));
       const link = document.createElement("a");
       link.href = url;
@@ -70,6 +75,19 @@ export function QuotationPreview() {
       document.body.appendChild(link);
       link.click();
       link.remove();
+      const issued = readIssueResult(response);
+      if (issued.status) {
+        setQuotation((d: any) => d && { ...d, status: issued.status });
+        // Show the downloaded copy, which now reads "Sent".
+        setPdfUrl(
+          window.URL.createObjectURL(
+            new Blob([response.data], { type: "application/pdf" }),
+          ),
+        );
+        showNotification("Quotation marked as sent.", "success");
+      } else if (issued.blocked) {
+        showNotification(`Downloaded as a draft. ${issued.blocked}`, "warning");
+      }
     } catch (err) {
       console.error("Failed to download quotation", err);
       showNotification("Failed to download quotation", "error");

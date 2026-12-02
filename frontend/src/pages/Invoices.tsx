@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/src/utils";
 import { useNotification } from "../context/NotificationContext";
-import { InvoiceService, AuthService } from "../api";
+import { InvoiceService, AuthService, readIssueResult } from "../api";
 import { RevenueDisplay } from "../components/RevenueDisplay";
 import { UploadInvoiceModal } from "../components/UploadInvoiceModal";
 import { ActionMenu } from "../components/ActionMenu";
@@ -114,7 +114,9 @@ export function Invoices() {
 
   const handleDownload = async (invoice: any) => {
     try {
-      const response = await InvoiceService.download(invoice.invoice_id);
+      const response = await InvoiceService.download(invoice.invoice_id, {
+        issue: true,
+      });
       const url = window.URL.createObjectURL(new Blob([response.data]));
       const link = document.createElement("a");
       link.href = url;
@@ -122,6 +124,16 @@ export function Invoices() {
       document.body.appendChild(link);
       link.click();
       link.remove();
+      const issued = readIssueResult(response);
+      if (issued.status) {
+        showNotification(
+          `Invoice ${invoice.invoice_number} marked as issued.`,
+          "success",
+        );
+        fetchInvoices(currentPage);
+      } else if (issued.blocked) {
+        showNotification(`Downloaded as a draft. ${issued.blocked}`, "warning");
+      }
     } catch (err) {
       console.error("Failed to download invoice", err);
       showNotification("Failed to download invoice", "error");

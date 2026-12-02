@@ -235,6 +235,9 @@ CORS_ALLOWED_ORIGINS = [
     "https://getneoops.com",
 ]
 
+# Response headers the web app may read (set by invoice/quotation downloads).
+CORS_EXPOSE_HEADERS = ["X-Document-Status", "X-Issue-Blocked", "Content-Disposition"]
+
 CORS_ALLOWED_ORIGIN_REGEXES = [
     r"^https://\w+\.getneoops\.com$",
 ]

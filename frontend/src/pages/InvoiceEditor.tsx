@@ -35,6 +35,7 @@ import {
   AuthService,
   OrganizationService,
   ProductService,
+  readIssueResult,
 } from "../api";
 
 interface LineItem {
@@ -528,7 +529,7 @@ export function InvoiceEditor() {
   const handleDownload = async () => {
     if (!id) return;
     try {
-      const response = await InvoiceService.download(id);
+      const response = await InvoiceService.download(id, { issue: true });
       const url = window.URL.createObjectURL(new Blob([response.data]));
       const link = document.createElement("a");
       link.href = url;
@@ -539,6 +540,15 @@ export function InvoiceEditor() {
       document.body.appendChild(link);
       link.click();
       link.remove();
+      const issued = readIssueResult(response);
+      if (issued.status) {
+        // Keep the form in step, or the next Save would send "draft" back.
+        setFormData((f: any) => ({ ...f, status: issued.status }));
+        setInvoiceMeta((m: any) => m && { ...m, status: issued.status });
+        showNotification("Invoice marked as issued.", "success");
+      } else if (issued.blocked) {
+        showNotification(`Downloaded as a draft. ${issued.blocked}`, "warning");
+      }
     } catch (err) {
       console.error("Failed to download invoice", err);
       showNotification("Failed to download invoice", "error");

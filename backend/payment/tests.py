@@ -107,3 +107,93 @@ class IssueRequiresAmountTest(TestCase):
             QuotationSerializer, {"status": "sent"}, instance=q, partial=True
         )
         self.assertIn("total_amount", errors)
+
+
+class IssueOnDownloadTest(TestCase):
+    """Downloading a draft (?issue=1) issues it; previews don't."""
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+
+        User = get_user_model()
+        self.org = Organization.objects.create(name="DL Org", email="dl@org.com")
+        self.user = User.objects.create(
+            username="dl", email="dl@example.com", organization=self.org, role="admin"
+        )
+        self.client_obj = Client.objects.create(
+            organization=self.org, first_name="A", last_name="B"
+        )
+        self.api = APIClient()
+        self.api.force_authenticate(self.user)
+
+    def _invoice(self, price=100, status="draft", number="INV-DL-1"):
+        from payment.serializers import InvoiceSerializer
+
+        s = InvoiceSerializer(
+            data={
+                "client": self.client_obj.pk,
+                "status": status,
+                "invoice_number": number,
+                "line_items": [{"name": "Tent", "quantity": 1, "unit_price": price}],
+            }
+        )
+        s.is_valid(raise_exception=True)
+        return s.save(organization=self.org)
+
+    def _quotation(self, price=100):
+        from payment.serializers import QuotationSerializer
+
+        s = QuotationSerializer(
+            data={
+                "client": self.client_obj.pk,
+                "status": "draft",
+                "quotation_number": "QUO-DL-1",
+                "line_items": [{"name": "Tent", "quantity": 1, "unit_price": price}],
+            }
+        )
+        s.is_valid(raise_exception=True)
+        return s.save(organization=self.org)
+
+    def _download(self, kind, pk, issue=True):
+        url = f"/api/payment/{kind}/{pk}/download/"
+        return self.api.get(url, {"issue": "1"} if issue else {})
+
+    def test_invoice_download_issues_draft(self):
+        inv = self._invoice()
+        res = self._download("invoices", inv.pk)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res["X-Document-Status"], "issued")
+        inv.refresh_from_db()
+        self.assertEqual(inv.status, "issued")
+
+    def test_preview_does_not_issue(self):
+        inv = self._invoice()
+        res = self._download("invoices", inv.pk, issue=False)
+        self.assertEqual(res.status_code, 200)
+        self.assertNotIn("X-Document-Status", res)
+        inv.refresh_from_db()
+        self.assertEqual(inv.status, "draft")
+
+    def test_zero_total_draft_downloads_but_stays_draft(self):
+        inv = self._invoice(price=0)
+        res = self._download("invoices", inv.pk)
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("greater than zero", res["X-Issue-Blocked"])
+        inv.refresh_from_db()
+        self.assertEqual(inv.status, "draft")
+
+    def test_non_draft_status_is_left_alone(self):
+        inv = self._invoice(status="issued")
+        Invoice.objects.filter(pk=inv.pk).update(status="paid")
+        self._download("invoices", inv.pk)
+        inv.refresh_from_db()
+        self.assertEqual(inv.status, "paid")
+
+    def test_quotation_download_marks_sent(self):
+        from payment.models import Quotation
+
+        q = self._quotation()
+        res = self._download("quotations", q.pk)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res["X-Document-Status"], "sent")
+        self.assertEqual(Quotation.objects.get(pk=q.pk).status, "sent")

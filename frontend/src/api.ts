@@ -160,6 +160,9 @@ api.interceptors.response.use(
     if (method && ["post", "put", "patch", "delete"].includes(method)) {
       cache.clear();
     }
+    // Downloading a draft invoice/quotation issues it (a GET with a side
+    // effect), so cached lists and details are stale too.
+    if (response.headers?.["x-document-status"]) cache.clear();
     return response;
   },
   async (error) => {
@@ -448,6 +451,16 @@ export const PaymentService = {
   getSubscriptionPayments: () => api.get("/payment/subscription-payments/"),
 };
 
+/**
+ * What a download did to the document's status: `status` is the new one
+ * ("issued" / "sent") when a draft was issued, `blocked` explains why a
+ * draft couldn't be (e.g. zero total). Both null otherwise.
+ */
+export const readIssueResult = (response: any) => ({
+  status: (response?.headers?.["x-document-status"] as string) || null,
+  blocked: (response?.headers?.["x-issue-blocked"] as string) || null,
+});
+
 export const InvoiceService = {
   get: (id: number | string) => api.get(`/payment/invoices/${id}/`),
   getAll: (params?: any) => api.get("/payment/invoices/", { params }),
@@ -466,8 +479,12 @@ export const InvoiceService = {
     id: number | string,
     data: { amount: number; notes?: string },
   ) => api.post(`/payment/invoices/${id}/record_payment/`, data),
-  download: (id: number | string) =>
-    api.get(`/payment/invoices/${id}/download/`, { responseType: "blob" }),
+  /** `issue`: a real download, which issues a draft. Leave it off for previews. */
+  download: (id: number | string, opts?: { issue?: boolean }) =>
+    api.get(`/payment/invoices/${id}/download/`, {
+      responseType: "blob",
+      params: opts?.issue ? { issue: 1 } : undefined,
+    }),
   generatePaymentLink: (id: number | string) =>
     api.post(`/payment/invoices/${id}/generate_payment_link/`),
   emptyTrash: () => api.delete("/payment/invoices/empty_trash/"),
@@ -490,8 +507,12 @@ export const QuotationService = {
   patch: (id: number | string, data: any) =>
     api.patch(`/payment/quotations/${id}/`, data),
   delete: (id: number | string) => api.delete(`/payment/quotations/${id}/`),
-  download: (id: number | string) =>
-    api.get(`/payment/quotations/${id}/download/`, { responseType: "blob" }),
+  /** `issue`: a real download, which marks a draft as sent. Leave it off for previews. */
+  download: (id: number | string, opts?: { issue?: boolean }) =>
+    api.get(`/payment/quotations/${id}/download/`, {
+      responseType: "blob",
+      params: opts?.issue ? { issue: 1 } : undefined,
+    }),
   convertToInvoice: (id: number | string) =>
     api.post(`/payment/quotations/${id}/convert_to_invoice/`),
   emptyTrash: () => api.delete("/payment/quotations/empty_trash/"),

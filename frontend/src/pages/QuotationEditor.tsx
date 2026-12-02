@@ -28,6 +28,7 @@ import {
   AuthService,
   OrganizationService,
   ProductService,
+  readIssueResult,
 } from "../api";
 
 interface LineItem {
@@ -416,7 +417,7 @@ export function QuotationEditor() {
   const handleDownload = async () => {
     if (!id) return;
     try {
-      const response = await QuotationService.download(id);
+      const response = await QuotationService.download(id, { issue: true });
       const url = window.URL.createObjectURL(new Blob([response.data]));
       const link = document.createElement("a");
       link.href = url;
@@ -427,6 +428,15 @@ export function QuotationEditor() {
       document.body.appendChild(link);
       link.click();
       link.remove();
+      const issued = readIssueResult(response);
+      if (issued.status) {
+        // Keep the form in step, or the next Save would send "draft" back.
+        setFormData((f: any) => ({ ...f, status: issued.status }));
+        setQuotationMeta((m: any) => m && { ...m, status: issued.status });
+        showNotification("Quotation marked as sent.", "success");
+      } else if (issued.blocked) {
+        showNotification(`Downloaded as a draft. ${issued.blocked}`, "warning");
+      }
     } catch (err) {
       console.error("Failed to download quotation", err);
       showNotification("Failed to download quotation", "error");

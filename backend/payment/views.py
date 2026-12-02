@@ -222,6 +222,41 @@ class OrganizationSubscriptionAPIView(APIView):
         )
 
 
+def issue_on_download(viewset, request, document, target_status):
+    """A real download (``?issue=1``) of a draft issues it: invoices become
+    "issued", quotations "sent". Previews don't pass the flag, so viewing a
+    draft never changes it. Goes through the serializer, so the usual rules
+    apply (client, named line items, total above zero); if they fail, the
+    draft stays a draft and the reason is returned instead.
+
+    Returns (new_status or None, blocked_reason or None).
+    """
+    if request.query_params.get("issue") not in ("1", "true"):
+        return None, None
+    if document.status != "draft":
+        return None, None
+    serializer = viewset.get_serializer(
+        document, data={"status": target_status}, partial=True
+    )
+    if serializer.is_valid():
+        serializer.save()
+        return target_status, None
+    errors = serializer.errors
+    first = next(iter(errors.values()), "")
+    if isinstance(first, (list, tuple)):
+        first = first[0] if first else ""
+    return None, str(first) or "This document isn't ready to issue yet."
+
+
+def _with_issue_headers(response, new_status, blocked):
+    # Exposed via CORS_EXPOSE_HEADERS so the app can refresh or warn.
+    if new_status:
+        response["X-Document-Status"] = new_status
+    if blocked:
+        response["X-Issue-Blocked"] = blocked.replace("\n", " ")[:300]
+    return response
+
+
 class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = Invoice.objects.all()
     serializer_class = InvoiceSerializer
@@ -572,6 +607,7 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["get"])
     def download(self, request, pk=None):
         invoice = self.get_object()
+        new_status, blocked = issue_on_download(self, request, invoice, "issued")
         org = invoice.organization
         logo_name = org.company_logo.name if org and org.company_logo else "NO LOGO"
         logger.debug(
@@ -589,7 +625,7 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         response["Cache-Control"] = "no-cache, no-store, must-revalidate"
         response["Pragma"] = "no-cache"
         response["Expires"] = "0"
-        return response
+        return _with_issue_headers(response, new_status, blocked)
 
 
 class QuotationViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
@@ -716,6 +752,7 @@ class QuotationViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["get"])
     def download(self, request, pk=None):
         quotation = self.get_object()
+        new_status, blocked = issue_on_download(self, request, quotation, "sent")
         org = quotation.organization
         logo_name = org.company_logo.name if org and org.company_logo else "NO LOGO"
         logger.debug(
@@ -730,7 +767,7 @@ class QuotationViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
             content_type="application/pdf",
         )
         response["Content-Disposition"] = f'inline; filename="{filename}"'
-        return response
+        return _with_issue_headers(response, new_status, blocked)
 
     @action(detail=True, methods=["post"])
     def convert_to_invoice(self, request, pk=None):
