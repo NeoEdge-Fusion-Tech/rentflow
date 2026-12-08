@@ -16,6 +16,7 @@ import {
   X,
   ReceiptText,
   Loader2,
+  Paperclip,
 } from "lucide-react";
 import {
   InvoiceService,
@@ -26,6 +27,7 @@ import {
 } from "../api";
 import { useNotification } from "../context/NotificationContext";
 import { PdfViewerModal } from "../components/PdfViewerModal";
+import { ReceiptFilePicker } from "../components/ReceiptFilePicker";
 
 export function InvoicePreview() {
   const { id } = useParams();
@@ -42,6 +44,7 @@ export function InvoicePreview() {
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [paymentAmount, setPaymentAmount] = useState("");
   const [isRecordingPayment, setIsRecordingPayment] = useState(false);
+  const [paymentReceipt, setPaymentReceipt] = useState<File | null>(null);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -137,13 +140,21 @@ export function InvoicePreview() {
     if (!id || !paymentAmount) return;
     setIsRecordingPayment(true);
     try {
-      const res = await InvoiceService.recordPayment(id, {
-        amount: parseFloat(paymentAmount),
-      });
+      const res = await InvoiceService.recordPayment(
+        id,
+        { amount: parseFloat(paymentAmount) },
+        paymentReceipt,
+      );
       setInvoice(res.data);
       setShowPaymentModal(false);
       setPaymentAmount("");
-      showNotification("Payment recorded successfully", "success");
+      setPaymentReceipt(null);
+      showNotification(
+        paymentReceipt
+          ? "Payment recorded with its receipt"
+          : "Payment recorded successfully",
+        "success",
+      );
     } catch (err: any) {
       showNotification(
         err.response?.data?.error || "Failed to record payment",
@@ -228,6 +239,7 @@ export function InvoicePreview() {
               <button
                 onClick={() => {
                   setPaymentAmount(invoice.amount_left || invoice.total_amount);
+                  setPaymentReceipt(null);
                   setShowPaymentModal(true);
                 }}
                 className="px-4 py-2 bg-emerald-600 text-white font-bold rounded-lg hover:bg-emerald-700 transition-all text-sm flex items-center gap-1.5 shadow-md shadow-emerald-500/20"
@@ -293,6 +305,7 @@ export function InvoicePreview() {
                           setPaymentAmount(
                             invoice.amount_left || invoice.total_amount,
                           );
+                          setPaymentReceipt(null);
                           setShowPaymentModal(true);
                         }}
                         className="w-full text-left px-4 py-2.5 text-sm text-emerald-600 hover:bg-[var(--bg-app)] flex items-center gap-2 font-medium"
@@ -502,6 +515,10 @@ export function InvoicePreview() {
                     )}
                   </p>
                 </div>
+                <ReceiptFilePicker
+                  file={paymentReceipt}
+                  onChange={setPaymentReceipt}
+                />
               </div>
               <div className="flex gap-3 p-6 border-t border-[var(--border-soft)] shrink-0 bg-[var(--bg-surface)]">
                 <button
@@ -605,6 +622,19 @@ function PaymentsPanel({
                 {p.created_by ? ` · recorded by ${p.created_by}` : ""}
                 {p.receipt_id ? ` · ${p.receipt_id}` : ""}
               </p>
+              {p.attachments?.map((a: any) => (
+                <a
+                  key={a.id}
+                  href={a.url || undefined}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1 inline-flex items-center gap-1 text-xs font-bold text-brand-primary hover:underline max-w-full"
+                  title={a.original_name}
+                >
+                  <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Attached receipt</span>
+                </a>
+              ))}
             </div>
             <button
               onClick={() => openReceipt(p)}

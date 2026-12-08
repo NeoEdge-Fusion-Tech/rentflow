@@ -206,7 +206,11 @@ export const CategoryService = {
   delete: (id: number) => api.delete(`/inventory/categories/${id}/`),
 };
 
-export type AttachmentTarget = "product_unit" | "expense" | "general_expense";
+export type AttachmentTarget =
+  | "product_unit"
+  | "expense"
+  | "general_expense"
+  | "payment";
 
 export const AttachmentService = {
   list: (target: AttachmentTarget, objectId: number) =>
@@ -475,10 +479,22 @@ export const InvoiceService = {
   patch: (id: number | string, data: any) =>
     api.patch(`/payment/invoices/${id}/`, data),
   delete: (id: number | string) => api.delete(`/payment/invoices/${id}/`),
+  /** `receipt`: optional proof of payment (image or PDF), saved with it. */
   recordPayment: (
     id: number | string,
     data: { amount: number; notes?: string },
-  ) => api.post(`/payment/invoices/${id}/record_payment/`, data),
+    receipt?: File | null,
+  ) => {
+    if (!receipt)
+      return api.post(`/payment/invoices/${id}/record_payment/`, data);
+    const form = new FormData();
+    form.append("amount", String(data.amount));
+    if (data.notes) form.append("notes", data.notes);
+    form.append("receipt", receipt);
+    return api.post(`/payment/invoices/${id}/record_payment/`, form, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+  },
   /** `issue`: a real download, which issues a draft. Leave it off for previews. */
   download: (id: number | string, opts?: { issue?: boolean }) =>
     api.get(`/payment/invoices/${id}/download/`, {

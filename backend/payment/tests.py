@@ -197,3 +197,101 @@ class IssueOnDownloadTest(TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res["X-Document-Status"], "sent")
         self.assertEqual(Quotation.objects.get(pk=q.pk).status, "sent")
+
+
+from django.test import override_settings
+
+_MEM = {"BACKEND": "django.core.files.storage.InMemoryStorage"}
+
+
+@override_settings(
+    STORAGES={
+        "default": _MEM,
+        "attachments": _MEM,
+        "staticfiles": {
+            "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"
+        },
+    }
+)
+class RecordPaymentReceiptTest(TestCase):
+    """A payment can be recorded with the client's proof of payment."""
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+
+        User = get_user_model()
+        self.org = Organization.objects.create(name="Pay Org", email="p@org.com")
+        self.user = User.objects.create(
+            username="payer",
+            email="payer@example.com",
+            organization=self.org,
+            role="admin",
+        )
+        client = Client.objects.create(organization=self.org, first_name="C")
+        self.invoice = Invoice.objects.create(
+            organization=self.org,
+            client=client,
+            invoice_number="INV-PAY-1",
+            status="issued",
+            total_amount=Decimal("1000"),
+        )
+        self.api = APIClient()
+        self.api.force_authenticate(self.user)
+        self.url = f"/api/payment/invoices/{self.invoice.pk}/record_payment/"
+
+    def _file(self, name="slip.pdf", content=b"%PDF-1.4 test", mime="application/pdf"):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        return SimpleUploadedFile(name, content, content_type=mime)
+
+    def test_payment_with_receipt(self):
+        from attachments.models import Attachment
+
+        res = self.api.post(
+            self.url, {"amount": "400", "receipt": self._file()}, format="multipart"
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["status"], "partially_paid")
+        att = Attachment.objects.get()
+        self.assertEqual(att.kind, "payment_receipt")
+        self.assertEqual(att.original_name, "slip.pdf")
+        self.assertEqual(att.organization, self.org)
+        payments = res.data["recorded_payments"]
+        self.assertEqual(payments[0]["attachments"][0]["original_name"], "slip.pdf")
+        self.assertTrue(payments[0]["attachments"][0]["is_pdf"])
+
+    def test_payment_without_receipt_still_works(self):
+        res = self.api.post(self.url, {"amount": "1000"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["status"], "paid")
+        self.assertEqual(res.data["recorded_payments"][0]["attachments"], [])
+
+    def test_bad_file_records_nothing(self):
+        from payment.models import Payment
+
+        res = self.api.post(
+            self.url,
+            {
+                "amount": "400",
+                "receipt": self._file("x.exe", b"MZ", "application/x-msdownload"),
+            },
+            format="multipart",
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("Only images", res.data["error"])
+        self.assertFalse(Payment.objects.filter(invoice_record=self.invoice).exists())
+        self.invoice.refresh_from_db()
+        self.assertEqual(self.invoice.amount_paid, 0)
+
+    def test_receipt_listed_through_attachments_api(self):
+        self.api.post(
+            self.url, {"amount": "400", "receipt": self._file()}, format="multipart"
+        )
+        from payment.models import Payment
+
+        pay = Payment.objects.get(invoice_record=self.invoice)
+        res = self.api.get(
+            "/api/attachments/", {"target": "payment", "object_id": pay.pk}
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(res.data), 1)

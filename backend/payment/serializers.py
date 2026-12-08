@@ -217,9 +217,24 @@ class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         return currency.symbol if currency else None
 
     def get_recorded_payments(self, obj):
-        payments = obj.recorded_payments.filter(status="completed")
+        from django.contrib.contenttypes.models import ContentType
+
+        from attachments.models import Attachment
+        from attachments.serializers import AttachmentSerializer
+
+        payments = list(obj.recorded_payments.filter(status="completed"))
+        # Proof-of-payment files uploaded with each payment, one query.
+        files = {}
+        for a in Attachment.objects.filter(
+            content_type=ContentType.objects.get_for_model(Payment),
+            object_id__in=[p.pk for p in payments],
+        ).select_related("uploaded_by"):
+            files.setdefault(a.object_id, []).append(a)
         return [
             {
+                "attachments": AttachmentSerializer(
+                    files.get(p.pk, []), many=True, context=self.context
+                ).data,
                 "payment_id": p.payment_id,
                 "amount": p.amount,
                 "payment_date": p.payment_date,

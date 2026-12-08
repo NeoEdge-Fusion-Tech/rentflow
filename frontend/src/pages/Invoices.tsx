@@ -22,6 +22,7 @@ import {
 import { cn } from "@/src/utils";
 import { useNotification } from "../context/NotificationContext";
 import { InvoiceService, AuthService, readIssueResult } from "../api";
+import { ReceiptFilePicker } from "../components/ReceiptFilePicker";
 import { RevenueDisplay } from "../components/RevenueDisplay";
 import { UploadInvoiceModal } from "../components/UploadInvoiceModal";
 import { ActionMenu } from "../components/ActionMenu";
@@ -48,6 +49,8 @@ export function Invoices() {
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState<any>(null);
   const [paymentAmount, setPaymentAmount] = useState("");
+  const [paymentReceipt, setPaymentReceipt] = useState<File | null>(null);
+  const [isRecordingPayment, setIsRecordingPayment] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState(initialList.search);
   // Debounced copy of the search box, so we don't query on every keystroke.
@@ -167,12 +170,21 @@ export function Invoices() {
       showNotification("Please enter a valid amount", "error");
       return;
     }
+    setIsRecordingPayment(true);
     try {
-      await InvoiceService.recordPayment(selectedInvoice.invoice_id, {
-        amount,
-      });
-      showNotification("Payment recorded successfully", "success");
+      await InvoiceService.recordPayment(
+        selectedInvoice.invoice_id,
+        { amount },
+        paymentReceipt,
+      );
+      showNotification(
+        paymentReceipt
+          ? "Payment recorded with its receipt"
+          : "Payment recorded successfully",
+        "success",
+      );
       setPaymentModalOpen(false);
+      setPaymentReceipt(null);
       fetchInvoices();
     } catch (err: any) {
       console.error(err);
@@ -180,6 +192,8 @@ export function Invoices() {
         err.response?.data?.error || "Failed to record payment",
         "error",
       );
+    } finally {
+      setIsRecordingPayment(false);
     }
   };
 
@@ -473,6 +487,7 @@ export function Invoices() {
                         onClick={() => {
                           setSelectedInvoice(invoice);
                           setPaymentAmount("");
+                          setPaymentReceipt(null);
                           setPaymentModalOpen(true);
                         }}
                         className="px-3.5 py-2.5 bg-brand-primary/10 text-brand-primary rounded-xl hover:bg-brand-primary/20 transition-colors whitespace-nowrap text-sm font-bold flex items-center gap-1.5"
@@ -636,6 +651,10 @@ export function Invoices() {
                   placeholder="Enter amount..."
                 />
               </div>
+              <ReceiptFilePicker
+                file={paymentReceipt}
+                onChange={setPaymentReceipt}
+              />
             </div>
 
             <div className="p-6 border-t border-[var(--border-soft)] flex gap-3 shrink-0 bg-[var(--bg-app)]">
@@ -649,10 +668,14 @@ export function Invoices() {
               <button
                 type="button"
                 onClick={submitPayment}
-                disabled={!paymentAmount || parseFloat(paymentAmount) <= 0}
+                disabled={
+                  isRecordingPayment ||
+                  !paymentAmount ||
+                  parseFloat(paymentAmount) <= 0
+                }
                 className="flex-1 px-4 py-3 bg-brand-primary text-white rounded-xl font-bold hover:bg-brand-primary/90 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                Record Payment
+                {isRecordingPayment ? "Saving..." : "Record Payment"}
               </button>
             </div>
           </div>

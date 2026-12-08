@@ -1,4 +1,5 @@
-from rest_framework import viewsets, status, filters
+from rest_framework import viewsets, status, filters, serializers
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 import django_filters.rest_framework as django_filters
 from loguru import logger
 from rest_framework.decorators import action
@@ -399,10 +400,27 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
             {"message": f"{count} invoices permanently deleted."}, status=200
         )
 
-    @action(detail=True, methods=["post"])
+    @action(
+        detail=True,
+        methods=["post"],
+        parser_classes=[JSONParser, MultiPartParser, FormParser],
+    )
     def record_payment(self, request, pk=None):
+        """Body: amount, plus an optional `receipt` file (multipart) with the
+        client's proof of payment. The payment and its receipt are saved
+        together: a rejected file records nothing."""
         invoice = self.get_object()
         amount = request.data.get("amount")
+        receipt_file = request.FILES.get("receipt")
+        receipt_mime = None
+        if receipt_file is not None:
+            from attachments.serializers import validate_upload
+
+            try:
+                receipt_mime = validate_upload(receipt_file)
+            except serializers.ValidationError as e:
+                detail = e.detail[0] if isinstance(e.detail, list) else e.detail
+                return Response({"error": str(detail)}, status=400)
 
         from decimal import Decimal, InvalidOperation
 
@@ -437,6 +455,22 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 payment_date=timezone.now(),
                 created_by=request.user,
             )
+            if receipt_file is not None:
+                from django.contrib.contenttypes.models import ContentType
+
+                from attachments.models import Attachment
+
+                Attachment.objects.create(
+                    organization=invoice.organization,
+                    content_type=ContentType.objects.get_for_model(Payment),
+                    object_id=payment.pk,
+                    kind=Attachment.KIND_PAYMENT_RECEIPT,
+                    file=receipt_file,
+                    original_name=receipt_file.name[:255],
+                    mime_type=receipt_mime,
+                    size=receipt_file.size,
+                    uploaded_by=request.user,
+                )
 
             invoice.amount_paid = invoice.amount_paid + amount
             if invoice.amount_paid >= invoice.total_amount:

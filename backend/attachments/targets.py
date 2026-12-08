@@ -13,6 +13,8 @@ TARGETS = {
         "payment.GeneralExpense",
         ["payment_receipt", "client_invoice", "other"],
     ),
+    # Proof of a client's payment against an invoice (bank transfer slip...).
+    "payment": ("payment.Payment", ["payment_receipt", "other"]),
 }
 
 
