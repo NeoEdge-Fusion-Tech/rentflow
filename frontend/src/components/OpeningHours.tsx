@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { ChevronDown, Clock } from "lucide-react";
+import React from "react";
+import { Clock } from "lucide-react";
 import { shortDays } from "./StoreFilters";
 
 /*
@@ -99,6 +99,29 @@ function instantOf(
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const timeOf = (p: WallParts) => `${pad(p.hour)}:${pad(p.minute)}`;
+
+function format12h(hhmmStr: string): string {
+  const [hStr, mStr] = hhmmStr.trim().split(":");
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (isNaN(h) || isNaN(m)) return hhmmStr;
+  const suffix = h >= 12 ? "pm" : "am";
+  const h12 = h % 12 || 12;
+  return `${h12}:${pad(m)}${suffix}`;
+}
+
+function formatTagHours(hours: string): string {
+  if (hours === "Open all day") return "All day";
+  const nextDay = hours.includes("(next day)");
+  const cleaned = hours.replace(" (next day)", "");
+  const parts = cleaned.split("–").map((s) => s.trim());
+  if (parts.length === 2) {
+    return `${format12h(parts[0])} - ${format12h(parts[1])}${
+      nextDay ? " (+1d)" : ""
+    }`;
+  }
+  return hours;
+}
 
 /** Short zone label, e.g. "WAT" or "GMT+1". */
 function zoneLabel(timeZone?: string | null) {
@@ -307,7 +330,7 @@ export function OpenStatusBadge({
   );
 }
 
-/** "Opening hours" panel in the viewer's time, with each day listed. */
+/** Compact read-only "Opening hours" panel with horizontal active-day tags. */
 export function OpeningHours({
   availability,
   className = "",
@@ -315,90 +338,90 @@ export function OpeningHours({
   availability: Availability | null | undefined;
   className?: string;
 }) {
-  const [showWeek, setShowWeek] = useState(false);
   const status = openingStatus(availability);
   if (!status) return null;
 
+  const activeDays = WEEK.map((day) =>
+    status.week.find((d) => d.day === day),
+  ).filter((d): d is { day: string; hours: string; isToday: boolean } =>
+    Boolean(d && d.hours),
+  );
+
   return (
     <div
-      className={`p-4 rounded-2xl border bg-[var(--bg-surface)] border-[var(--border-soft)] text-sm ${className}`}
+      className={`px-4 py-3.5 rounded-2xl border bg-[var(--bg-surface)] border-[var(--border-soft)] text-sm ${className}`}
     >
-      <div className="flex items-start gap-3">
-        <Clock className="w-4 h-4 mt-0.5 shrink-0 text-[var(--text-link)]" />
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="font-bold text-[var(--text-main)]">
-              Opening hours
-            </span>
-            <span
-              className={`font-semibold ${
-                status.isOpen
-                  ? "text-emerald-600 dark:text-emerald-400"
-                  : "text-rose-500"
-              }`}
-            >
-              {status.isOpen ? "Open now" : "Closed"}
-            </span>
-            {status.detail && (
-              <span className="text-[var(--text-muted)]">
-                · {status.detail}
-              </span>
-            )}
-          </div>
-          <p className="text-[var(--text-muted)] mt-0.5">
-            {status.schedule}
-            {!status.sameZone && " · your time"}
-          </p>
-          {!status.sameZone && (
-            <p className="text-xs text-[var(--text-muted)] mt-0.5">
-              Vendor's local time: {status.vendorSchedule}
-            </p>
-          )}
-          <button
-            type="button"
-            onClick={() => setShowWeek((v) => !v)}
-            aria-expanded={showWeek}
-            className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-[var(--text-link)] hover:underline"
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <Clock className="w-4 h-4 shrink-0 text-[var(--text-link)]" />
+          <span className="font-bold text-[var(--text-main)]">
+            Opening hours
+          </span>
+          <span
+            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold ${
+              status.isOpen
+                ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                : "bg-rose-500/10 text-rose-500"
+            }`}
           >
-            <ChevronDown
-              className={`w-3.5 h-3.5 transition-transform ${
-                showWeek ? "rotate-180" : ""
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                status.isOpen ? "bg-emerald-500" : "bg-rose-500"
               }`}
             />
-            {showWeek ? "Hide days" : "See all days"}
-          </button>
-          {showWeek && (
-            <ul className="mt-3 divide-y divide-[var(--border-soft)] rounded-xl border border-[var(--border-soft)] overflow-hidden">
-              {status.week.map(({ day, hours, isToday }) => (
-                <li
-                  key={day}
-                  className={`flex items-center justify-between gap-3 px-3 py-2 ${
-                    isToday ? "bg-[var(--bg-app)] font-semibold" : ""
-                  }`}
-                >
-                  <span className="text-[var(--text-main)]">
-                    {day}
-                    {isToday && (
-                      <span className="ml-2 text-[10px] font-bold uppercase tracking-wider text-[var(--text-link)]">
-                        Today
-                      </span>
-                    )}
-                  </span>
-                  <span
-                    className={
-                      hours
-                        ? "text-[var(--text-main)] tabular-nums text-right"
-                        : "text-[var(--text-muted)]"
-                    }
-                  >
-                    {hours || "Closed"}
-                  </span>
-                </li>
-              ))}
-            </ul>
+            {status.isOpen ? "Open now" : "Closed"}
+          </span>
+          {status.detail && (
+            <span className="text-xs text-[var(--text-muted)]">
+              · {status.detail}
+            </span>
           )}
         </div>
+        {!status.sameZone && (
+          <span className="text-xs text-[var(--text-muted)]">
+            Your time · Vendor local: {status.vendorSchedule}
+          </span>
+        )}
       </div>
+
+      {activeDays.length > 0 && (
+        <div className="mt-3 pt-3 border-t border-[var(--border-soft)]">
+          <p className="text-[11px] font-bold text-[var(--text-muted)] uppercase tracking-wider mb-2">
+            All active days with time
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {activeDays.map(({ day, hours, isToday }) => (
+              <div
+                key={day}
+                className={`min-w-[116px] flex-1 sm:flex-initial px-3 py-2 rounded-xl border text-center select-none cursor-default ${
+                  isToday
+                    ? "bg-brand-primary/5 border-brand-primary/40 shadow-sm"
+                    : "bg-[var(--bg-app)] border-[var(--border-soft)]"
+                }`}
+              >
+                <div className="flex items-center justify-center gap-1.5">
+                  <span
+                    className={`text-xs font-bold ${
+                      isToday
+                        ? "text-[var(--text-link)]"
+                        : "text-[var(--text-main)]"
+                    }`}
+                  >
+                    {day.slice(0, 3)}
+                  </span>
+                  {isToday && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  )}
+                </div>
+                <div className="border-t border-[var(--border-soft)] my-1.5" />
+                <p className="text-[11px] font-medium text-[var(--text-muted)] tabular-nums whitespace-nowrap">
+                  {formatTagHours(hours)}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
