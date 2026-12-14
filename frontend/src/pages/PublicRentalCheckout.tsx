@@ -225,16 +225,20 @@ export function PublicRentalCheckout() {
   }
 
   return (
-    <div className="min-h-screen bg-[var(--bg-app)] py-12">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8">
-        <button
-          onClick={() => navigate(-1)}
-          className="flex items-center gap-2 text-[var(--text-muted)] hover:text-[var(--text-main)] mb-6 font-medium transition-colors"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          Back to rentals
-        </button>
+    <div className="min-h-screen bg-[var(--bg-app)] pb-12">
+      <div className="sticky top-0 z-30 bg-[var(--bg-app)]/90 backdrop-blur-md border-b border-[var(--border-soft)]">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
+          <button
+            onClick={() => navigate(-1)}
+            className="inline-flex items-center gap-2 text-[var(--text-muted)] hover:text-[var(--text-main)] font-medium transition-colors"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Back to rentals
+          </button>
+        </div>
+      </div>
 
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8">
         <div className="flex flex-col lg:flex-row gap-8">
           <div className="flex-1">
             <div className="bg-[var(--bg-surface)] rounded-2xl shadow-sm border border-[var(--border-soft)] p-6 sm:p-8">

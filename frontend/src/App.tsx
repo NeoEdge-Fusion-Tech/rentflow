@@ -132,6 +132,7 @@ function AppLayout() {
     location.pathname.startsWith("/public/organizations/");
   // Public pages anyone may view, signed in or not (no dashboard redirect).
   const isPublicPage =
+    location.pathname === "/pricing" ||
     location.pathname === "/event-budget-calculator" ||
     location.pathname === "/budget-calculator" ||
     location.pathname.startsWith("/f/") ||
@@ -162,12 +163,7 @@ function AppLayout() {
       !isPublicPage &&
       location.pathname !== "/onboarding"
     ) {
-      // If token exists and they are on an auth route, redirect to Billing & Plans if pricing, else dashboard
-      if (location.pathname === "/pricing") {
-        navigate("/settings?tab=billing", { replace: true });
-      } else {
-        navigate("/dashboard", { replace: true });
-      }
+      navigate("/dashboard", { replace: true });
     }
 
     if (token) {

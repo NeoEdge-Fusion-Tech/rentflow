@@ -25,10 +25,11 @@ export function Pricing() {
     localStorage.getItem("token") || sessionStorage.getItem("token");
 
   useEffect(() => {
-    if (token) {
-      navigate("/settings?tab=billing", { replace: true });
-    }
-  }, [token, navigate]);
+    if (!token) return;
+    AuthService.me()
+      .then((res) => setCurrentUser(res.data))
+      .catch(() => {});
+  }, [token]);
 
   const handleUpgrade = async (plan: Plan) => {
     if (!token) {

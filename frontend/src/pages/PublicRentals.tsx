@@ -9,6 +9,9 @@ import {
   Filter,
   ChevronDown,
   AlertTriangle,
+  Plus,
+  Minus,
+  ArrowRight,
 } from "lucide-react";
 import axios from "axios";
 import { OpeningHours, OpenStatusBadge } from "../components/OpeningHours";
@@ -153,7 +156,12 @@ export function PublicRentals() {
     const existing = cart.find(
       (item) => item.unit.product_unit_id === unit.product_unit_id,
     );
+    const maxQty =
+      unit.quantity_available !== undefined
+        ? Number(unit.quantity_available)
+        : Infinity;
     if (existing) {
+      if (existing.quantity >= maxQty) return;
       setCart(
         cart.map((item) =>
           item.unit.product_unit_id === unit.product_unit_id
@@ -162,10 +170,23 @@ export function PublicRentals() {
         ),
       );
     } else {
+      if (maxQty <= 0) return;
       setCart([...cart, { product, unit, quantity: 1 }]);
     }
     setShowToast(true);
     setTimeout(() => setShowToast(false), 2000);
+  };
+
+  const decrementCartItem = (unitId: number) => {
+    setCart((prev) =>
+      prev
+        .map((item) =>
+          item.unit.product_unit_id === unitId
+            ? { ...item, quantity: item.quantity - 1 }
+            : item,
+        )
+        .filter((item) => item.quantity > 0),
+    );
   };
 
   const handleCheckout = () => {
@@ -722,22 +743,56 @@ export function PublicRentals() {
                           </div>
 
                           <div className="flex items-center gap-3 shrink-0">
-                            {cartItem && (
-                              <span className="text-xs font-bold text-[var(--text-main)] bg-[var(--bg-surface)] border border-[var(--border-soft)] px-3 py-1.5 rounded-full whitespace-nowrap">
-                                {cartItem.quantity} added
-                              </span>
+                            {cartItem ? (
+                              <div className="inline-flex items-center bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-xl p-1 shadow-sm">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    decrementCartItem(unit.product_unit_id)
+                                  }
+                                  aria-label="Decrease quantity"
+                                  className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-main)] hover:bg-[var(--bg-app)] active:scale-95 transition-all"
+                                >
+                                  <Minus className="w-4 h-4" />
+                                </button>
+                                <span className="min-w-[2.25rem] text-center text-sm font-bold text-[var(--text-main)] tabular-nums">
+                                  {cartItem.quantity}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    !out &&
+                                    !notAccepting &&
+                                    addToCart(selectedProduct, unit)
+                                  }
+                                  disabled={
+                                    out ||
+                                    Boolean(notAccepting) ||
+                                    (unit.quantity_available !== undefined &&
+                                      cartItem.quantity >=
+                                        Number(unit.quantity_available))
+                                  }
+                                  aria-label="Increase quantity"
+                                  className="w-8 h-8 rounded-lg flex items-center justify-center bg-brand-primary text-[var(--text-on-brand)] hover:opacity-90 active:scale-95 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                                >
+                                  <Plus className="w-4 h-4" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  !out &&
+                                  !notAccepting &&
+                                  addToCart(selectedProduct, unit)
+                                }
+                                disabled={out || Boolean(notAccepting)}
+                                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 font-bold text-sm rounded-xl transition-all active:scale-95 bg-brand-primary text-[var(--text-on-brand)] hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed"
+                              >
+                                <Plus className="w-4 h-4" />
+                                Add
+                              </button>
                             )}
-                            <button
-                              onClick={() =>
-                                !out &&
-                                !notAccepting &&
-                                addToCart(selectedProduct, unit)
-                              }
-                              disabled={out || Boolean(notAccepting)}
-                              className="w-full sm:w-auto px-5 py-2.5 font-bold text-sm rounded-xl transition-all active:scale-95 bg-brand-primary text-[var(--text-on-brand)] hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed"
-                            >
-                              Add
-                            </button>
                           </div>
                         </div>
                       );
@@ -749,6 +804,35 @@ export function PublicRentals() {
                   </p>
                 )}
               </div>
+
+              {totalCartItems > 0 && (
+                <div className="shrink-0 px-5 sm:px-8 py-4 border-t border-[var(--border-soft)] bg-[var(--bg-surface)] flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-[var(--text-muted)]">
+                      {totalCartItems} {totalCartItems === 1 ? "item" : "items"}{" "}
+                      in cart
+                    </p>
+                    <p
+                      className="text-lg font-black text-[var(--text-main)] truncate"
+                      style={{ fontFamily: "'Noto Sans', sans-serif" }}
+                    >
+                      {formatPrice(
+                        { currency_symbol: currencySymbol },
+                        totalAmount,
+                      )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCheckout}
+                    className="inline-flex items-center gap-2 px-5 py-3 rounded-xl font-bold text-sm bg-brand-primary text-[var(--text-on-brand)] hover:opacity-90 active:scale-95 transition-all shadow-sm shrink-0"
+                  >
+                    <ShoppingBag className="w-4 h-4" />
+                    Go to Cart
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
