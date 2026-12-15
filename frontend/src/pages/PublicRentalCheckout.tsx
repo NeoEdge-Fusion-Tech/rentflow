@@ -44,9 +44,12 @@ export function PublicRentalCheckout() {
     country: "Nigeria",
     city: "",
     address: "",
-    setup_date: "",
-    event_date: "",
-    set_down_date: "",
+    setup_date_part: "",
+    setup_time_part: "",
+    event_date_part: "",
+    event_time_part: "",
+    set_down_date_part: "",
+    set_down_time_part: "",
     note_for_org: "",
   });
 
@@ -79,24 +82,31 @@ export function PublicRentalCheckout() {
     setFormData({ ...formData, [e.target.name]: e.target.value });
   };
 
-  const nowLocal = new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
+  const todayLocal = new Date(
+    Date.now() - new Date().getTimezoneOffset() * 60000,
+  )
     .toISOString()
-    .slice(0, 16);
+    .slice(0, 10);
+
+  const combineDateTime = (d: string, t: string) => (d && t ? `${d}T${t}` : "");
+  const setupDateTime = combineDateTime(
+    formData.setup_date_part,
+    formData.setup_time_part,
+  );
+  const eventDateTime = combineDateTime(
+    formData.event_date_part,
+    formData.event_time_part,
+  );
+  const setDownDateTime = combineDateTime(
+    formData.set_down_date_part,
+    formData.set_down_time_part,
+  );
+
   const dateErrors = {
-    setup_date: checkBookingTime(
-      settings,
-      "Setup",
-      toInstant(formData.setup_date),
-    ),
+    setup_date: checkBookingTime(settings, "Setup", toInstant(setupDateTime)),
     set_down_date:
-      checkBookingTime(
-        settings,
-        "Set down",
-        toInstant(formData.set_down_date),
-      ) ||
-      (formData.setup_date &&
-      formData.set_down_date &&
-      formData.set_down_date <= formData.setup_date
+      checkBookingTime(settings, "Set down", toInstant(setDownDateTime)) ||
+      (setupDateTime && setDownDateTime && setDownDateTime <= setupDateTime
         ? "Set down must be after setup."
         : ""),
   };
@@ -108,9 +118,9 @@ export function PublicRentalCheckout() {
       formData.event_name.trim() &&
       formData.city.trim() &&
       formData.address.trim() &&
-      formData.setup_date &&
-      formData.event_date &&
-      formData.set_down_date &&
+      setupDateTime &&
+      eventDateTime &&
+      setDownDateTime &&
       !dateErrors.setup_date &&
       !dateErrors.set_down_date,
   );
@@ -125,11 +135,18 @@ export function PublicRentalCheckout() {
         import.meta.env.VITE_API_URL || "http://localhost:8000/api";
 
       const payload = {
-        ...formData,
+        contact_name: formData.contact_name,
+        email: formData.email,
+        contact_phone: formData.contact_phone,
+        event_name: formData.event_name,
+        event_type: formData.event_type,
+        country: formData.country,
+        city: formData.city,
+        address: formData.address,
         // Send real instants so the vendor reads them in its own time zone.
-        setup_date: toISO(formData.setup_date),
-        set_down_date: toISO(formData.set_down_date),
-        event_date: toISO(formData.event_date),
+        setup_date: toISO(setupDateTime),
+        set_down_date: toISO(setDownDateTime),
+        event_date: toISO(eventDateTime),
         note_for_org: formData.note_for_org.trim(),
         items: cart.map((item: any) => ({
           product_unit_id: item.unit.product_unit_id,
@@ -385,63 +402,129 @@ export function PublicRentalCheckout() {
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-4 border-t border-[var(--border-soft)]">
+                <div className="pt-5 border-t border-[var(--border-soft)] space-y-5">
+                  <h3 className="text-base font-bold text-[var(--text-main)]">
+                    Programme Schedule details
+                  </h3>
+
+                  {/* Setup Date & Time */}
                   <div>
-                    <label className="block text-sm font-medium text-[var(--text-main)] mb-1">
-                      Setup Date & Time *
-                    </label>
-                    <input
-                      required
-                      type="datetime-local"
-                      name="setup_date"
-                      min={nowLocal}
-                      value={formData.setup_date}
-                      onChange={handleChange}
-                      className={`w-full border rounded-xl p-3 outline-none text-[var(--text-main)] focus:border-brand-primary focus:ring-1 focus:ring-brand-primary transition-all bg-[var(--bg-app)] text-sm ${
-                        dateErrors.setup_date
-                          ? "border-rose-400"
-                          : "border-[var(--border-soft)]"
-                      }`}
-                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-sm font-medium text-[var(--text-main)] mb-1.5">
+                          Select date for Setup *
+                        </label>
+                        <input
+                          required
+                          type="date"
+                          name="setup_date_part"
+                          min={todayLocal}
+                          value={formData.setup_date_part}
+                          onChange={handleChange}
+                          className={`w-full border rounded-xl p-3 outline-none text-[var(--text-main)] focus:border-brand-primary focus:ring-1 focus:ring-brand-primary transition-all bg-[var(--bg-app)] text-sm ${
+                            dateErrors.setup_date
+                              ? "border-rose-400"
+                              : "border-[var(--border-soft)]"
+                          }`}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-[var(--text-main)] mb-1.5">
+                          Select time for Setup *
+                        </label>
+                        <input
+                          required
+                          type="time"
+                          name="setup_time_part"
+                          value={formData.setup_time_part}
+                          onChange={handleChange}
+                          className={`w-full border rounded-xl p-3 outline-none text-[var(--text-main)] focus:border-brand-primary focus:ring-1 focus:ring-brand-primary transition-all bg-[var(--bg-app)] text-sm ${
+                            dateErrors.setup_date
+                              ? "border-rose-400"
+                              : "border-[var(--border-soft)]"
+                          }`}
+                        />
+                      </div>
+                    </div>
                     {dateErrors.setup_date && (
-                      <p className="text-xs text-rose-600 mt-1">
+                      <p className="text-xs text-rose-600 mt-1.5">
                         {dateErrors.setup_date}
                       </p>
                     )}
                   </div>
-                  <div>
-                    <label className="block text-sm font-medium text-[var(--text-main)] mb-1">
-                      Event Date & Time *
-                    </label>
-                    <input
-                      required
-                      type="datetime-local"
-                      name="event_date"
-                      min={nowLocal}
-                      value={formData.event_date}
-                      onChange={handleChange}
-                      className="w-full border border-[var(--border-soft)] rounded-xl p-3 outline-none text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:border-brand-primary focus:ring-1 focus:ring-brand-primary transition-all bg-[var(--bg-app)] text-sm"
-                    />
+
+                  {/* Event Date & Time */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-sm font-medium text-[var(--text-main)] mb-1.5">
+                        Select Event date *
+                      </label>
+                      <input
+                        required
+                        type="date"
+                        name="event_date_part"
+                        min={formData.setup_date_part || todayLocal}
+                        value={formData.event_date_part}
+                        onChange={handleChange}
+                        className="w-full border border-[var(--border-soft)] rounded-xl p-3 outline-none text-[var(--text-main)] focus:border-brand-primary focus:ring-1 focus:ring-brand-primary transition-all bg-[var(--bg-app)] text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-[var(--text-main)] mb-1.5">
+                        Select Event time *
+                      </label>
+                      <input
+                        required
+                        type="time"
+                        name="event_time_part"
+                        value={formData.event_time_part}
+                        onChange={handleChange}
+                        className="w-full border border-[var(--border-soft)] rounded-xl p-3 outline-none text-[var(--text-main)] focus:border-brand-primary focus:ring-1 focus:ring-brand-primary transition-all bg-[var(--bg-app)] text-sm"
+                      />
+                    </div>
                   </div>
+
+                  {/* Set Down Date & Time */}
                   <div>
-                    <label className="block text-sm font-medium text-[var(--text-main)] mb-1">
-                      Set Down Date & Time *
-                    </label>
-                    <input
-                      required
-                      type="datetime-local"
-                      name="set_down_date"
-                      min={nowLocal}
-                      value={formData.set_down_date}
-                      onChange={handleChange}
-                      className={`w-full border rounded-xl p-3 outline-none text-[var(--text-main)] focus:border-brand-primary focus:ring-1 focus:ring-brand-primary transition-all bg-[var(--bg-app)] text-sm ${
-                        dateErrors.set_down_date
-                          ? "border-rose-400"
-                          : "border-[var(--border-soft)]"
-                      }`}
-                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-sm font-medium text-[var(--text-main)] mb-1.5">
+                          Select Set down date *
+                        </label>
+                        <input
+                          required
+                          type="date"
+                          name="set_down_date_part"
+                          min={formData.setup_date_part || todayLocal}
+                          value={formData.set_down_date_part}
+                          onChange={handleChange}
+                          className={`w-full border rounded-xl p-3 outline-none text-[var(--text-main)] focus:border-brand-primary focus:ring-1 focus:ring-brand-primary transition-all bg-[var(--bg-app)] text-sm ${
+                            dateErrors.set_down_date
+                              ? "border-rose-400"
+                              : "border-[var(--border-soft)]"
+                          }`}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-[var(--text-main)] mb-1.5">
+                          Select Set down time *
+                        </label>
+                        <input
+                          required
+                          type="time"
+                          name="set_down_time_part"
+                          value={formData.set_down_time_part}
+                          onChange={handleChange}
+                          className={`w-full border rounded-xl p-3 outline-none text-[var(--text-main)] focus:border-brand-primary focus:ring-1 focus:ring-brand-primary transition-all bg-[var(--bg-app)] text-sm ${
+                            dateErrors.set_down_date
+                              ? "border-rose-400"
+                              : "border-[var(--border-soft)]"
+                          }`}
+                        />
+                      </div>
+                    </div>
                     {dateErrors.set_down_date && (
-                      <p className="text-xs text-rose-600 mt-1">
+                      <p className="text-xs text-rose-600 mt-1.5">
                         {dateErrors.set_down_date}
                       </p>
                     )}
