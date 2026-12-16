@@ -1,3 +1,4 @@
+import uuid
 from django.db import models, IntegrityError, transaction
 from django.conf import settings
 from django.utils import timezone
@@ -163,6 +164,9 @@ class Invoice(models.Model):
     notes = models.TextField(blank=True, null=True)
     paystack_reference = models.CharField(
         max_length=100, blank=True, null=True, unique=True
+    )
+    share_token = models.UUIDField(
+        default=uuid.uuid4, unique=True, editable=False, db_index=True
     )
 
     created_at = models.DateTimeField(auto_now_add=True)

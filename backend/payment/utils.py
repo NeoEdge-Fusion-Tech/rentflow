@@ -625,7 +625,11 @@ def generate_invoice_pdf(invoice):
     show_bank_details = getattr(invoice, "show_bank_details", True)
     payment_table = None
     if show_bank_details:
-        bank_account = invoice.bank_account
+        bank_account = invoice.bank_account or (
+            organization.bank_accounts.order_by("bank_account_id").first()
+            if organization
+            else None
+        )
         payment_info = [Paragraph("Payment Info", box_title_style)]
         if bank_account:
             payment_info.append(

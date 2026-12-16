@@ -3,6 +3,8 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     PaymentViewSet,
     InvoiceViewSet,
+    PublicInvoiceDetailAPIView,
+    PublicInvoicePdfAPIView,
     QuotationViewSet,
     ReceiptViewSet,
     PaystackWebhookView,
@@ -34,6 +36,16 @@ urlpatterns = [
         "organization/subscription/",
         OrganizationSubscriptionAPIView.as_view(),
         name="organization-subscription",
+    ),
+    path(
+        "public/invoices/<uuid:share_token>/",
+        PublicInvoiceDetailAPIView.as_view(),
+        name="public-invoice-detail",
+    ),
+    path(
+        "public/invoices/<uuid:share_token>/pdf/",
+        PublicInvoicePdfAPIView.as_view(),
+        name="public-invoice-pdf",
     ),
     path("", include(router.urls)),
 ]

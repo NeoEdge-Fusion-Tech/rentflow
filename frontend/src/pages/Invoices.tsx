@@ -18,6 +18,7 @@ import {
   X,
   Upload,
   ReceiptText,
+  Share2,
 } from "lucide-react";
 import { cn } from "@/src/utils";
 import { useNotification } from "../context/NotificationContext";
@@ -114,6 +115,25 @@ export function Invoices() {
   useEffect(() => {
     fetchInvoices(currentPage);
   }, [currentPage, debouncedSearch, activeTab, dateFilter]);
+
+  const handleCopyShareLink = async (invoice: any) => {
+    if (!invoice?.share_token) {
+      showNotification("Share link unavailable for this invoice.", "error");
+      return;
+    }
+    const url = `${window.location.origin}/i/${invoice.share_token}`;
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      const textarea = document.createElement("textarea");
+      textarea.value = url;
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand("copy");
+      textarea.remove();
+    }
+    showNotification("Invoice share link copied!", "success");
+  };
 
   const handleDownload = async (invoice: any) => {
     try {
@@ -524,6 +544,15 @@ export function Invoices() {
                         icon: Download,
                         onClick: () => handleDownload(invoice),
                       },
+                      ...(invoice.share_token
+                        ? [
+                            {
+                              label: "Copy share link",
+                              icon: Share2,
+                              onClick: () => handleCopyShareLink(invoice),
+                            },
+                          ]
+                        : []),
                       ...(Number(invoice.amount_paid) > 0
                         ? [
                             {

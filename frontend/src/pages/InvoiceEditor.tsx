@@ -270,6 +270,7 @@ export function InvoiceEditor() {
       ...prev,
       client: data.client || "",
       booking: data.booking || "",
+      bank_account: data.bank_account || prev.bank_account,
       discount_amount: parseFloat(data.discount_amount) || 0,
       discount_percentage: parseFloat(data.discount_percentage) || 0,
       title: data.title || prev.title,

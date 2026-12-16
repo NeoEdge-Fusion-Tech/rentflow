@@ -11,11 +11,25 @@ def create_invoice_on_booking_creation(sender, instance, created, **kwargs):
     Automatically create an Invoice record when a booking is created.
     """
     if created:
+        default_bank = (
+            instance.organization.bank_accounts.order_by("bank_account_id").first()
+            if instance.organization
+            else None
+        )
         Invoice.objects.get_or_create(
             booking=instance,
             organization=instance.organization,
             defaults={
                 "client": instance.client,
+                "currency": (
+                    instance.organization.currency if instance.organization else None
+                ),
+                "bank_account": default_bank,
+                "show_bank_details": True,
+                "title": instance.booking_title or "Invoice",
+                "event_date": instance.pickup_date or instance.booking_date,
+                "discount_amount": instance.discount_amount or 0,
+                "discount_percentage": instance.discount_percentage or 0,
                 "total_amount": instance.total_amount,
                 "status": "issued",
                 "created_by": instance.created_by,
@@ -112,8 +126,16 @@ def update_booking_paid_amount(sender, instance, **kwargs):
 
 
 from django.db.models.signals import post_delete
-from inventory.models import BookingItem
+from inventory.models import BookingItem, BookingItemUnit
 from .models import InvoiceLineItem
+
+
+def _unit_line_item_name(product, unit):
+    if unit.name:
+        return unit.name
+    if unit.serial_number:
+        return f"{product.name} ({unit.serial_number})"
+    return product.name
 
 
 def sync_booking_items_to_invoice(booking):
@@ -125,16 +147,38 @@ def sync_booking_items_to_invoice(booking):
     # Clear existing items and recreate to ensure exact match
     invoice.line_items.all().delete()
 
-    for idx, item in enumerate(booking.items.all()):
-        InvoiceLineItem.objects.create(
-            invoice=invoice,
-            name=item.product.name,
-            description=item.product.description or "",
-            quantity=item.quantity_booked,
-            unit_price=item.unit_price,
-            total=item.total_price,
-            position=idx,
-        )
+    position = 0
+    for item in (
+        booking.items.select_related("product")
+        .prefetch_related("units__product_unit")
+        .all()
+    ):
+        booked_units = list(item.units.all())
+        if booked_units:
+            for biu in booked_units:
+                unit = biu.product_unit
+                qty = biu.quantity or 1
+                InvoiceLineItem.objects.create(
+                    invoice=invoice,
+                    name=_unit_line_item_name(item.product, unit),
+                    description=unit.description or item.product.description or "",
+                    quantity=qty,
+                    unit_price=item.unit_price,
+                    total=item.unit_price * qty,
+                    position=position,
+                )
+                position += 1
+        else:
+            InvoiceLineItem.objects.create(
+                invoice=invoice,
+                name=item.product.name,
+                description=item.product.description or "",
+                quantity=item.quantity_booked,
+                unit_price=item.unit_price,
+                total=item.total_price,
+                position=position,
+            )
+            position += 1
 
     # Recalculate totals
     subtotal = sum(i.total for i in invoice.line_items.all())
@@ -153,6 +197,19 @@ def update_invoice_on_booking_item_save(sender, instance, **kwargs):
 def update_invoice_on_booking_item_delete(sender, instance, **kwargs):
     if getattr(instance, "booking", None):
         sync_booking_items_to_invoice(instance.booking)
+
+
+@receiver(post_save, sender=BookingItemUnit)
+def update_invoice_on_booking_item_unit_save(sender, instance, **kwargs):
+    if instance.booking_item and instance.booking_item.booking:
+        sync_booking_items_to_invoice(instance.booking_item.booking)
+
+
+@receiver(post_delete, sender=BookingItemUnit)
+def update_invoice_on_booking_item_unit_delete(sender, instance, **kwargs):
+    booking_item = getattr(instance, "booking_item", None)
+    if booking_item and getattr(booking_item, "booking", None):
+        sync_booking_items_to_invoice(booking_item.booking)
 
 
 @receiver(post_save, sender=Invoice)

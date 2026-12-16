@@ -162,6 +162,7 @@ class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         model = Invoice
         fields = [
             "invoice_id",
+            "share_token",
             "booking",
             "client",
             "client_name",
@@ -192,6 +193,7 @@ class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "recorded_payments",
         ]
         read_only_fields = [
+            "share_token",
             "subtotal",
             "tax_amount",
             "total_amount",

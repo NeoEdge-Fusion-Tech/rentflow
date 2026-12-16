@@ -26,7 +26,7 @@ from .serializers import (
 from django.db.models import Sum, Count
 from django.utils import timezone
 from rest_framework.views import APIView
-from rest_framework.permissions import IsAuthenticated, IsAdminUser
+from rest_framework.permissions import AllowAny, IsAuthenticated, IsAdminUser
 from users.models import Organization, Subscription
 from .utils import (
     generate_invoice_pdf,
@@ -505,18 +505,31 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
             return Response({"error": "Booking not found."}, status=404)
 
         line_items = []
-        for item in booking.items.all():
-            if item.selected_units.exists():
-                for unit in item.selected_units.all():
+        for item in (
+            booking.items.select_related("product")
+            .prefetch_related("units__product_unit")
+            .all()
+        ):
+            booked_units = list(item.units.all())
+            if booked_units:
+                for biu in booked_units:
+                    unit = biu.product_unit
                     name = (
-                        f"{item.product.name} ({unit.serial_number})"
-                        if unit.serial_number
-                        else (unit.name if unit.name else item.product.name)
+                        unit.name
+                        if unit.name
+                        else (
+                            f"{item.product.name} ({unit.serial_number})"
+                            if unit.serial_number
+                            else item.product.name
+                        )
                     )
                     line_items.append(
                         {
                             "name": name,
-                            "quantity": 1,
+                            "description": unit.description
+                            or item.product.description
+                            or "",
+                            "quantity": biu.quantity or 1,
                             "unit_price": item.unit_price,
                         }
                     )
@@ -524,10 +537,17 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 line_items.append(
                     {
                         "name": item.product.name,
+                        "description": item.product.description or "",
                         "quantity": item.quantity_booked,
                         "unit_price": item.unit_price,
                     }
                 )
+
+        default_bank = (
+            booking.organization.bank_accounts.order_by("bank_account_id").first()
+            if booking.organization
+            else None
+        )
 
         return Response(
             {
@@ -535,6 +555,7 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 "client": booking.client_id,
                 "client_name": booking.client.business_name
                 or f"{booking.client.first_name} {booking.client.last_name}".strip(),
+                "bank_account": default_bank.bank_account_id if default_bank else None,
                 "line_items": line_items,
                 "discount_amount": booking.discount_amount,
                 "discount_percentage": booking.discount_percentage,
@@ -660,6 +681,77 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         response["Pragma"] = "no-cache"
         response["Expires"] = "0"
         return _with_issue_headers(response, new_status, blocked)
+
+
+class PublicInvoiceDetailAPIView(APIView):
+    """Public unauthenticated endpoint to view a shared invoice by its share_token."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request, share_token):
+        invoice = (
+            Invoice.objects.select_related(
+                "client", "organization", "currency", "bank_account"
+            )
+            .prefetch_related("line_items")
+            .filter(share_token=share_token)
+            .first()
+        )
+        if not invoice:
+            return Response({"detail": "Invoice not found."}, status=404)
+
+        data = InvoiceSerializer(invoice, context={"request": request}).data
+        org = invoice.organization
+        if org:
+            data["organization_primary_color"] = org.primary_color
+            data["organization_email"] = org.email
+            data["organization_phone"] = org.phone_number
+            data["organization_address"] = org.address
+            if data.get("show_bank_details") and not data.get("bank_account_details"):
+                default_bank = org.bank_accounts.order_by("bank_account_id").first()
+                if default_bank:
+                    from users.serializers import BankAccountSerializer
+
+                    data["bank_account_details"] = BankAccountSerializer(
+                        default_bank
+                    ).data
+        return Response(data)
+
+
+class PublicInvoicePdfAPIView(APIView):
+    """Public unauthenticated endpoint to view or download a shared invoice PDF."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request, share_token):
+        invoice = (
+            Invoice.objects.select_related(
+                "client", "organization", "currency", "bank_account"
+            )
+            .prefetch_related("line_items")
+            .filter(share_token=share_token)
+            .first()
+        )
+        if not invoice:
+            return Response({"detail": "Invoice not found."}, status=404)
+
+        pdf_buffer = generate_invoice_pdf(invoice)
+        filename = f"invoice_{invoice.invoice_number}.pdf"
+        is_download = request.query_params.get("download") in ("1", "true", "yes")
+        response = FileResponse(
+            pdf_buffer,
+            as_attachment=is_download,
+            filename=filename,
+            content_type="application/pdf",
+        )
+        disposition = "attachment" if is_download else "inline"
+        response["Content-Disposition"] = f'{disposition}; filename="{filename}"'
+        response["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response["Pragma"] = "no-cache"
+        response["Expires"] = "0"
+        return response
 
 
 class QuotationViewSet(TenantIsolationMixin, viewsets.ModelViewSet):

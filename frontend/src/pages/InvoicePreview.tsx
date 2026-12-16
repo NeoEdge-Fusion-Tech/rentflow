@@ -41,6 +41,7 @@ export function InvoicePreview() {
   const [isGeneratingLink, setIsGeneratingLink] = useState(false);
   const [paymentLink, setPaymentLink] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [paymentAmount, setPaymentAmount] = useState("");
   const [isRecordingPayment, setIsRecordingPayment] = useState(false);
@@ -110,6 +111,27 @@ export function InvoicePreview() {
       console.error("Failed to download invoice", err);
       showNotification("Failed to download invoice", "error");
     }
+  };
+
+  const handleCopyShareLink = async () => {
+    if (!invoice?.share_token) {
+      showNotification("Share link is unavailable for this invoice.", "error");
+      return;
+    }
+    const url = `${window.location.origin}/i/${invoice.share_token}`;
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      const textarea = document.createElement("textarea");
+      textarea.value = url;
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand("copy");
+      textarea.remove();
+    }
+    setShareCopied(true);
+    showNotification("Invoice share link copied!", "success");
+    setTimeout(() => setShareCopied(false), 2000);
   };
 
   const handleGeneratePaymentLink = async () => {
@@ -235,6 +257,22 @@ export function InvoicePreview() {
             >
               <Download className="w-4 h-4" /> Download
             </button>
+            {invoice.share_token && (
+              <button
+                onClick={handleCopyShareLink}
+                className="px-3 py-2 bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] font-bold rounded-lg hover:bg-[var(--bg-app)] transition-colors text-sm flex items-center gap-1.5"
+              >
+                {shareCopied ? (
+                  <>
+                    <Check className="w-4 h-4 text-emerald-500" /> Copied
+                  </>
+                ) : (
+                  <>
+                    <Share2 className="w-4 h-4" /> Share Link
+                  </>
+                )}
+              </button>
+            )}
             {invoice.status !== "paid" && invoice.status !== "cancelled" && (
               <button
                 onClick={() => {
@@ -262,6 +300,19 @@ export function InvoicePreview() {
 
           {/* Mobile actions */}
           <div className="flex sm:hidden items-center gap-2">
+            {invoice.share_token && (
+              <button
+                onClick={handleCopyShareLink}
+                className="p-2 bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-lg"
+                title="Copy Share Link"
+              >
+                {shareCopied ? (
+                  <Check className="w-4 h-4 text-emerald-500" />
+                ) : (
+                  <Share2 className="w-4 h-4" />
+                )}
+              </button>
+            )}
             <button
               onClick={handleDownload}
               className="p-2 bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-lg"

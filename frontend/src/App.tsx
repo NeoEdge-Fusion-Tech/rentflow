@@ -78,6 +78,7 @@ import { About } from "./pages/About";
 
 import { FeedbackForms } from "./pages/FeedbackForms";
 import { PublicFeedback } from "./pages/PublicFeedback";
+import { PublicInvoiceView } from "./pages/PublicInvoiceView";
 import { Landing } from "./pages/Landing";
 import { Analytics } from "./pages/Analytics";
 import { ReportDetail, Reports } from "./pages/Reports";
@@ -127,6 +128,7 @@ function AppLayout() {
       "/reset-password",
     ].includes(location.pathname) ||
     location.pathname.startsWith("/f/") ||
+    location.pathname.startsWith("/i/") ||
     location.pathname.startsWith("/marketplace") ||
     location.pathname.startsWith("/public/store/") ||
     location.pathname.startsWith("/public/organizations/");
@@ -136,6 +138,7 @@ function AppLayout() {
     location.pathname === "/event-budget-calculator" ||
     location.pathname === "/budget-calculator" ||
     location.pathname.startsWith("/f/") ||
+    location.pathname.startsWith("/i/") ||
     location.pathname.startsWith("/marketplace") ||
     location.pathname.startsWith("/public/store/") ||
     location.pathname.startsWith("/public/organizations/");
@@ -281,6 +284,7 @@ function AppLayout() {
             <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/onboarding" element={<Onboarding />} />
             <Route path="/f/:uuid" element={<PublicFeedback />} />
+            <Route path="/i/:token" element={<PublicInvoiceView />} />
 
             {/* Public Rentals / Marketplace */}
             <Route
