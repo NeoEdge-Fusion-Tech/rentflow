@@ -12,5 +12,11 @@
       "src": "/(.*)",
       "dest": "config/wsgi.py"
     }
+  ],
+  "crons": [
+    {
+      "path": "/api/reports/cron/annual/",
+      "schedule": "10 0 1,2 1 *"
+    }
   ]
 }

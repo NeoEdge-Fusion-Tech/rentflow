@@ -7,17 +7,67 @@ from django.dispatch import receiver
 from django.conf import settings
 from users.models import Organization, Client
 
+
+class MarketplaceTag(models.Model):
+    """Platform-wide tag managed by super admins. Products carry these so the
+    event marketplace can filter on one shared vocabulary instead of every
+    organization's own inventory categories."""
+
+    name = models.CharField(max_length=100, unique=True)
+    slug = models.SlugField(max_length=100, unique=True)
+    description = models.CharField(max_length=255, blank=True, default="")
+    sort_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "name"]
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            base_slug = slugify(self.name) or "tag"
+            slug = base_slug
+            counter = 1
+            while MarketplaceTag.objects.filter(slug=slug).exclude(pk=self.pk).exists():
+                slug = f"{base_slug}-{counter}"
+                counter += 1
+            self.slug = slug
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return self.name
+
+
 class ProductCategory(models.Model):
-    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='categories')
+    organization = models.ForeignKey(
+        Organization, on_delete=models.CASCADE, related_name="categories"
+    )
     category_id = models.AutoField(primary_key=True)
     name = models.CharField(max_length=100)
     slug = models.SlugField(max_length=100)
     description = models.TextField(blank=True, null=True)
     is_active = models.BooleanField(default=True)
+    # Pre-filled onto new products created in this category.
+    default_marketplace_tags = models.ManyToManyField(
+        MarketplaceTag, blank=True, related_name="default_for_categories"
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
-    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='created_categories')
-    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='updated_categories')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_categories",
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_categories",
+    )
 
     def save(self, *args, **kwargs):
         if not self.slug:
@@ -32,22 +82,45 @@ class ProductCategory(models.Model):
 
 
 class Product(models.Model):
-    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='products')
+    organization = models.ForeignKey(
+        Organization, on_delete=models.CASCADE, related_name="products"
+    )
     product_id = models.AutoField(primary_key=True)
-    category = models.ForeignKey(ProductCategory, on_delete=models.PROTECT, related_name='products')
+    category = models.ForeignKey(
+        ProductCategory, on_delete=models.PROTECT, related_name="products"
+    )
     name = models.CharField(max_length=255)
     slug = models.SlugField(max_length=255)
     description = models.TextField(blank=True, null=True)
+    image = models.ImageField(upload_to="product_images/", null=True, blank=True)
     total_quantity = models.PositiveIntegerField(default=0)
     total_quantity_good_condition = models.PositiveIntegerField(default=0)
     total_quantity_good_condition_available = models.PositiveIntegerField(default=0)
     total_quantity_damaged_condition = models.PositiveIntegerField(default=0)
     is_active = models.BooleanField(default=True)
-    total_cost_price = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
+    available_for_rental = models.BooleanField(default=False)
+    marketplace_tags = models.ManyToManyField(
+        MarketplaceTag, blank=True, related_name="products"
+    )
+    total_cost_price = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0.00
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
-    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='created_products')
-    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='updated_products')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_products",
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_products",
+    )
 
     def save(self, *args, **kwargs):
         if not self.slug:
@@ -58,23 +131,23 @@ class Product(models.Model):
                 slug = f"{base_slug}-{counter}"
                 counter += 1
             self.slug = slug
-        
+
         if self.pk:
             # Sync counts from related units
             summary = self.units.aggregate(
-                total=Sum('quantity'),
-                good=Sum('quantity_good'),
-                available=Sum('quantity_available'),
-                damaged=Sum('quantity_damaged'),
-                rented=Sum('quantity_rented'),
-                cost=Sum('cost_price')
+                total=Sum("quantity"),
+                good=Sum("quantity_good"),
+                available=Sum("quantity_available"),
+                damaged=Sum("quantity_damaged"),
+                rented=Sum("quantity_rented"),
+                cost=Sum("cost_price"),
             )
-            self.total_quantity = summary['total'] or 0
-            self.total_quantity_good_condition = summary['good'] or 0
-            self.total_quantity_good_condition_available = summary['available'] or 0
-            self.total_quantity_damaged_condition = summary['damaged'] or 0
-            self.total_cost_price = summary['cost'] or 0.00
-        
+            self.total_quantity = summary["total"] or 0
+            self.total_quantity_good_condition = summary["good"] or 0
+            self.total_quantity_good_condition_available = summary["available"] or 0
+            self.total_quantity_damaged_condition = summary["damaged"] or 0
+            self.total_cost_price = summary["cost"] or 0.00
+
         super().save(*args, **kwargs)
 
     def get_availability(self, start_date, end_date, exclude_booking_id=None):
@@ -86,17 +159,23 @@ class Product(models.Model):
             return self.total_quantity_good_condition
 
         from .models import BookingItem
+
         q = Q(
             product=self,
-            booking__status__in=['confirmed', 'picked_up'],
+            booking__status__in=["pending", "booked", "confirmed", "picked_up"],
             booking__pickup_date__lte=end_date,
-            booking__return_date__gte=start_date
+            booking__return_date__gte=start_date,
         )
         if exclude_booking_id:
             q &= ~Q(booking_id=exclude_booking_id)
-            
-        overlapping_items_sum = BookingItem.objects.filter(q).aggregate(total_booked=Sum('quantity_booked'))['total_booked'] or 0
-        
+
+        overlapping_items_sum = (
+            BookingItem.objects.filter(q).aggregate(
+                total_booked=Sum("quantity_booked")
+            )["total_booked"]
+            or 0
+        )
+
         return max(0, self.total_quantity_good_condition - overlapping_items_sum)
 
     def get_available_units(self, start_date, end_date, exclude_booking_id=None):
@@ -106,60 +185,91 @@ class Product(models.Model):
         """
         # Exclude units that are already fully assigned to overlapping BookingItemUnits
         from .models import BookingItemUnit
+
         q = Q(
             product_unit__product=self,
-            booking_item__booking__status__in=['confirmed', 'picked_up'],
+            booking_item__booking__status__in=[
+                "pending",
+                "booked",
+                "confirmed",
+                "picked_up",
+            ],
             booking_item__booking__pickup_date__lte=end_date,
-            booking_item__booking__return_date__gte=start_date
+            booking_item__booking__return_date__gte=start_date,
         )
         if exclude_booking_id:
             q &= ~Q(booking_item__booking_id=exclude_booking_id)
-            
+
         # For bulk items, we need to know how many are reserved
-        reserved_counts = BookingItemUnit.objects.filter(q).values('product_unit_id').annotate(total_reserved=Sum('quantity'))
-        reserved_dict = {rc['product_unit_id']: rc['total_reserved'] for rc in reserved_counts}
-        
+        reserved_counts = (
+            BookingItemUnit.objects.filter(q)
+            .values("product_unit_id")
+            .annotate(total_reserved=Sum("quantity"))
+        )
+        reserved_dict = {
+            rc["product_unit_id"]: rc["total_reserved"] for rc in reserved_counts
+        }
+
         available_units = []
-        for unit in self.units.exclude(status='damaged'):
+        for unit in self.units.exclude(status="damaged"):
             reserved = reserved_dict.get(unit.product_unit_id, 0)
             if unit.quantity > reserved:
                 # Attach temporary availability info
                 unit.temp_available_qty = unit.quantity - reserved
                 available_units.append(unit)
-                
+
         return available_units
+
 
 class ProductUnit(models.Model):
     product_unit_id = models.AutoField(primary_key=True)
-    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='units')
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="units")
     # Denormalized organization for fast tenant-scoped queries
-    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, null=True, blank=True, related_name='product_units')
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="product_units",
+    )
     name = models.CharField(max_length=255, blank=True, null=True)
-    unit_type = models.CharField(max_length=10, choices=[('single', 'Single (SN)'), ('bulk', 'Bulk')], default='single')
-    serial_number = models.CharField(max_length=100, unique=True, null=True, blank=True)
+    unit_type = models.CharField(
+        max_length=10,
+        choices=[("single", "Single (SN)"), ("bulk", "Bulk")],
+        default="single",
+    )
+    # Unique within an organization (see Meta), not across the platform.
+    serial_number = models.CharField(max_length=100, null=True, blank=True)
     description = models.TextField(blank=True, null=True)
+    # Where the unit is kept, e.g. "Warehouse A · Shelf 3".
+    stock_location = models.CharField(max_length=255, blank=True, default="")
     status_choices = [
-        ('available', 'Available'),
-        ('rented', 'Rented'),
-        ('damaged', 'Damaged'),
-        ('maintenance', 'Maintenance'),
+        ("available", "Available"),
+        ("rented", "Rented"),
+        ("damaged", "Damaged"),
+        ("maintenance", "Maintenance"),
     ]
-    status = models.CharField(max_length=20, choices=status_choices, default='available')
+    status = models.CharField(
+        max_length=20, choices=status_choices, default="available"
+    )
     unit_cost_price = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
     quantity = models.PositiveIntegerField(default=1)
     # The total cost price for this specific unit record (unit_cost_price * quantity)
     cost_price = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
     rental_price = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
     unit_choices = [
-        ('pcs', 'Pieces'),
-        ('per_hour', 'Per Hour'),
-        ('per_day', 'Per Day'),
-        ('per_week', 'Per Week'),
-        ('per_year', 'Per Year'),
+        ("pcs", "Pieces"),
+        ("per_hour", "Per Hour"),
+        ("per_day", "Per Day"),
+        ("per_week", "Per Week"),
+        ("per_year", "Per Year"),
     ]
-    unit = models.CharField(max_length=20, blank=True, null=True, choices=unit_choices, default='per_day')
+    unit = models.CharField(
+        max_length=20, blank=True, null=True, choices=unit_choices, default="per_day"
+    )
 
     # --- Quantity breakdown tracking ---
+    image = models.ImageField(upload_to="product_units/", null=True, blank=True)
     quantity_available = models.PositiveIntegerField(default=0)
     quantity_rented = models.PositiveIntegerField(default=0)
     quantity_good = models.PositiveIntegerField(default=0)
@@ -167,8 +277,20 @@ class ProductUnit(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
-    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='created_product_units')
-    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='updated_product_units')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_product_units",
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_product_units",
+    )
 
     def sync_quantities(self):
         """
@@ -182,7 +304,7 @@ class ProductUnit(models.Model):
         from django.db.models import Sum
         from .models import BookingItemUnit
 
-        if self.unit_type == 'bulk':
+        if self.unit_type == "bulk":
             # quantity_damaged is user-set — clamp it to valid range
             qty_damaged = max(0, min(self.quantity_damaged, self.quantity))
             self.quantity_damaged = qty_damaged
@@ -192,16 +314,25 @@ class ProductUnit(models.Model):
             self.quantity_good = qty_good
 
             # rented = currently picked up but not returned
-            agg = BookingItemUnit.objects.filter(product_unit=self).aggregate(
-                total_picked_up=Sum('quantity_picked_up'),
-                total_returned_good=Sum('quantity_returned_good'),
-                total_returned_damaged=Sum('quantity_returned_damaged'),
-            )
-            picked_up = agg['total_picked_up'] or 0
-            returned_good = agg['total_returned_good'] or 0
-            returned_damaged = agg['total_returned_damaged'] or 0
+            if self.pk:
+                agg = BookingItemUnit.objects.filter(product_unit=self).aggregate(
+                    total_picked_up=Sum("quantity_picked_up"),
+                    total_returned_good=Sum("quantity_returned_good"),
+                    total_returned_damaged=Sum("quantity_returned_damaged"),
+                )
+            else:
+                agg = {
+                    "total_picked_up": 0,
+                    "total_returned_good": 0,
+                    "total_returned_damaged": 0,
+                }
+            picked_up = agg["total_picked_up"] or 0
+            returned_good = agg["total_returned_good"] or 0
+            returned_damaged = agg["total_returned_damaged"] or 0
             currently_rented = max(0, picked_up - returned_good - returned_damaged)
-            self.quantity_rented = min(currently_rented, qty_good)  # can't exceed good qty
+            self.quantity_rented = min(
+                currently_rented, qty_good
+            )  # can't exceed good qty
 
             # available = good units not currently out
             self.quantity_available = max(0, qty_good - self.quantity_rented)
@@ -209,11 +340,20 @@ class ProductUnit(models.Model):
         else:
             # Single unit — all four fields derived from status
             s = self.status
-            self.quantity_available = 1 if s == 'available' else 0
-            self.quantity_rented    = 1 if s == 'rented' else 0
-            self.quantity_damaged   = 1 if s == 'damaged' else 0
+            self.quantity_available = 1 if s == "available" else 0
+            self.quantity_rented = 1 if s == "rented" else 0
+            self.quantity_damaged = 1 if s == "damaged" else 0
             # good = total condition minus damaged (1 or 0)
-            self.quantity_good      = 0 if s == 'damaged' else 1
+            self.quantity_good = 0 if s == "damaged" else 1
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "serial_number"],
+                condition=Q(serial_number__isnull=False) & ~Q(serial_number=""),
+                name="unique_serial_per_organization",
+            )
+        ]
 
     def save(self, *args, **kwargs):
         # Auto-populate organization from parent product
@@ -227,7 +367,7 @@ class ProductUnit(models.Model):
         # Explicitly update product counts
         if self.product:
             self.product.save()
-                
+
     def delete(self, *args, **kwargs):
         product = self.product
         super().delete(*args, **kwargs)
@@ -237,100 +377,384 @@ class ProductUnit(models.Model):
             except:
                 pass
 
+
 class Booking(models.Model):
-    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='bookings')
+    organization = models.ForeignKey(
+        Organization, on_delete=models.CASCADE, related_name="bookings"
+    )
     booking_id = models.AutoField(primary_key=True)
-    client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name='bookings')
+    client = models.ForeignKey(
+        Client, on_delete=models.CASCADE, related_name="bookings"
+    )
     booking_date = models.DateTimeField(auto_now_add=True)
     pickup_date = models.DateTimeField(null=True, blank=True)
     return_date = models.DateTimeField(null=True, blank=True)
-    delivery_mode = models.CharField(max_length=20, choices=[('pickup', 'Pickup'), ('delivery', 'Delivery')], default='pickup')
-    event_name = models.CharField(max_length=255, blank=True, null=True)
+    delivery_mode = models.CharField(
+        max_length=20,
+        choices=[("pickup", "Pickup"), ("delivery", "Delivery")],
+        default="pickup",
+    )
+    booking_title = models.CharField(max_length=255)
     event_location = models.TextField(blank=True, null=True)
+
+    # Rental / Public Form fields
+    setup_date = models.DateTimeField(null=True, blank=True)
+    set_down_date = models.DateTimeField(null=True, blank=True)
+    event_type = models.CharField(max_length=100, blank=True, null=True)
+    COUNTRY_CHOICES = [
+        ("Nigeria", "Nigeria"),
+        ("Kenya", "Kenya"),
+        ("Rwanda", "Rwanda"),
+        ("USA", "USA"),
+        ("UK", "UK"),
+    ]
+    country = models.CharField(
+        max_length=100, choices=COUNTRY_CHOICES, default="Nigeria"
+    )
+    city = models.CharField(max_length=100, blank=True, null=True)
+    address = models.TextField(blank=True, null=True)
+    note_for_org = models.TextField(blank=True, null=True)
+
     contact_name = models.CharField(max_length=255, blank=True, null=True)
     contact_phone = models.CharField(max_length=50, blank=True, null=True)
     status_choices = [
-        ('pending', 'Pending Approval'),
-        ('confirmed', 'Confirmed'),
-        ('picked_up', 'Picked Up'),
-        ('returned', 'Returned'),
-        ('completed', 'Completed'),
-        ('cancelled', 'Cancelled')
+        ("request", "Request"),
+        ("processed", "Processed"),
+        # Guest paid the deposit online; awaiting vendor confirmation.
+        ("booked", "Booked"),
+        ("confirmed", "Confirmed"),
+        ("picked_up", "Picked Up"),
+        # Final state once everything that went out has come back.
+        ("returned", "Returned"),
+        # Everything came back, but a critical accessory was missing or
+        # damaged at check-in. Moves to "returned" once every flag is resolved.
+        ("returned_incomplete", "Return Incomplete"),
+        ("cancelled", "Cancelled"),
     ]
-    status = models.CharField(max_length=20, choices=status_choices, default='pending')
+    status = models.CharField(max_length=20, choices=status_choices, default="request")
+    last_reminder_sent_at = models.DateTimeField(null=True, blank=True)
     amount_paid = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     comments = models.TextField(blank=True, null=True)
-    payment_status = models.CharField(max_length=20, choices=[('pending', 'Pending'), ('partial', 'Partial'), ('paid', 'Paid')], default='pending')
+    payment_status = models.CharField(
+        max_length=20,
+        choices=[("pending", "Pending"), ("partial", "Partial"), ("paid", "Paid")],
+        default="pending",
+    )
     total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
-    discount_percentage = models.DecimalField(max_digits=5, decimal_places=2, default=0.00)
+    discount_percentage = models.DecimalField(
+        max_digits=5, decimal_places=2, default=0.00
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
-    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='created_bookings')
-    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='updated_bookings')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_bookings",
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_bookings",
+    )
 
     def save(self, *args, **kwargs):
         # Auto-update payment status based on amount_paid
         if self.total_amount <= 0:
-            self.payment_status = 'paid'
+            self.payment_status = "paid"
         else:
             if self.amount_paid >= self.total_amount:
-                self.payment_status = 'paid'
+                self.payment_status = "paid"
             elif self.amount_paid > 0:
-                self.payment_status = 'partial'
+                self.payment_status = "partial"
             else:
-                self.payment_status = 'pending'
+                self.payment_status = "pending"
         super().save(*args, **kwargs)
+
 
 class BookingItem(models.Model):
     booking_item_id = models.AutoField(primary_key=True)
-    booking = models.ForeignKey(Booking, on_delete=models.CASCADE, related_name='items')
+    booking = models.ForeignKey(Booking, on_delete=models.CASCADE, related_name="items")
     product = models.ForeignKey(Product, on_delete=models.CASCADE)
-    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, null=True, blank=True, related_name='booking_items')
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="booking_items",
+    )
     quantity_booked = models.PositiveIntegerField()
     unit_price = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
     total_price = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     total_picked_up = models.PositiveIntegerField(default=0)
     total_returned = models.PositiveIntegerField(default=0)
-    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='created_booking_items')
-    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='updated_booking_items')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_booking_items",
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_booking_items",
+    )
+
 
 class BookingItemUnit(models.Model):
     booking_item_unit_id = models.AutoField(primary_key=True)
-    booking_item = models.ForeignKey(BookingItem, on_delete=models.CASCADE, related_name='units')
+    booking_item = models.ForeignKey(
+        BookingItem, on_delete=models.CASCADE, related_name="units"
+    )
     product_unit = models.ForeignKey(ProductUnit, on_delete=models.CASCADE)
-    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, null=True, blank=True, related_name='booking_item_units')
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="booking_item_units",
+    )
     quantity = models.PositiveIntegerField(default=1)
     quantity_picked_up = models.PositiveIntegerField(default=0)
     quantity_returned_good = models.PositiveIntegerField(default=0)
     quantity_returned_damaged = models.PositiveIntegerField(default=0)
     pickup_date = models.DateTimeField(null=True, blank=True)
     return_date = models.DateTimeField(null=True, blank=True)
-    return_condition = models.CharField(max_length=20, choices=[('good', 'Good'), ('damaged', 'Damaged')], blank=True, null=True)
-    status = models.CharField(max_length=20, choices=[('pending', 'Pending'), ('picked_up', 'Picked Up'), ('returned', 'Returned')], default='pending')
-    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='created_booking_item_units')
-    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='updated_booking_item_units')
+    return_condition = models.CharField(
+        max_length=20,
+        choices=[("good", "Good"), ("damaged", "Damaged")],
+        blank=True,
+        null=True,
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=[
+            ("pending", "Pending"),
+            ("picked_up", "Picked Up"),
+            ("returned", "Returned"),
+            # Back in, but with an unresolved critical accessory shortfall.
+            ("returned_incomplete", "Return Incomplete"),
+        ],
+        default="pending",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_booking_item_units",
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_booking_item_units",
+    )
 
     @property
     def total_returned(self):
         return self.quantity_returned_good + self.quantity_returned_damaged
+
+    def has_open_critical_issues(self):
+        return self.handover_checks.filter(
+            stage=HandoverCheck.STAGE_CHECK_IN,
+            is_incomplete=True,
+            resolved_at__isnull=True,
+        ).exists()
+
+
+class UnitAccessory(models.Model):
+    """
+    A part that travels with a product unit (e.g. 4 bolts for "360 Booth #2",
+    3 batteries for a camera). It is ticked off on a checklist at every check
+    out and check in. Parts are not stock items: no counts, no serials.
+
+    For bulk units, `quantity` is per piece and is multiplied by the number of
+    pieces handed over.
+
+    Removing an accessory deactivates it instead of deleting it, so a part
+    that is out on a booking can still be checked back in.
+    """
+
+    KIND_ACCESSORY = "accessory"
+    KIND_CONSUMABLE = "consumable"
+    KIND_CHOICES = [
+        (KIND_ACCESSORY, "Accessory"),
+        # Expected to be used up (batteries, tape, cable ties). Must be
+        # ticked at check out; optional at check in (with a reason) and never
+        # a loss.
+        (KIND_CONSUMABLE, "Consumable"),
+    ]
+
+    accessory_id = models.AutoField(primary_key=True)
+    product_unit = models.ForeignKey(
+        ProductUnit, on_delete=models.CASCADE, related_name="accessories"
+    )
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES, default=KIND_ACCESSORY)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="unit_accessories",
+    )
+    name = models.CharField(max_length=255)
+    quantity = models.PositiveIntegerField(default=1)
+    description = models.TextField(blank=True, null=True)
+    # Critical = the unit cannot work without it. Missing or damaged at
+    # check-in marks the return incomplete.
+    is_critical = models.BooleanField(default=False)
+    sort_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "accessory_id"]
+
+    def save(self, *args, **kwargs):
+        if not self.organization_id and self.product_unit_id:
+            self.organization_id = self.product_unit.organization_id
+        # Used-up items can't make a return incomplete.
+        if self.kind == self.KIND_CONSUMABLE:
+            self.is_critical = False
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.quantity} × {self.name}"
+
+
+class HandoverCheck(models.Model):
+    """One accessory checklist, completed when a unit is checked out (picked
+    up) or checked in (returned)."""
+
+    STAGE_CHECK_OUT = "check_out"
+    STAGE_CHECK_IN = "check_in"
+    STAGE_CHOICES = [
+        (STAGE_CHECK_OUT, "Check out"),
+        (STAGE_CHECK_IN, "Check in"),
+    ]
+
+    check_id = models.AutoField(primary_key=True)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="handover_checks",
+    )
+    booking_item_unit = models.ForeignKey(
+        BookingItemUnit, on_delete=models.CASCADE, related_name="handover_checks"
+    )
+    stage = models.CharField(max_length=20, choices=STAGE_CHOICES)
+    # Pieces handed over in this scan (always 1 for single units).
+    quantity = models.PositiveIntegerField(default=1)
+    note = models.TextField(blank=True, null=True)
+    # Any part missing or damaged.
+    has_issues = models.BooleanField(default=False)
+    # A critical part missing or damaged at check-in.
+    is_incomplete = models.BooleanField(default=False)
+    # Generated summary, e.g. "Missing: 1 × Bolt (critical)".
+    flag_reason = models.TextField(blank=True, null=True)
+    performed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="handover_checks",
+    )
+    performed_at = models.DateTimeField(auto_now_add=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="resolved_handover_checks",
+    )
+    resolution_note = models.TextField(blank=True, null=True)
+
+    class Meta:
+        ordering = ["-performed_at"]
+
+
+class HandoverCheckLine(models.Model):
+    ISSUE_MISSING = "missing"
+    ISSUE_DAMAGED = "damaged"
+    ISSUE_CONSUMED = "consumed"
+    ISSUE_NOT_SENT = "not_sent"
+    ISSUE_CHOICES = [
+        (ISSUE_MISSING, "Missing"),
+        (ISSUE_DAMAGED, "Damaged"),
+        (ISSUE_CONSUMED, "Used up"),
+        (ISSUE_NOT_SENT, "Not sent"),
+    ]
+    # Shortfalls that count as a loss (consumed / not sent are expected).
+    LOSS_ISSUES = (ISSUE_MISSING, ISSUE_DAMAGED)
+
+    line_id = models.AutoField(primary_key=True)
+    handover_check = models.ForeignKey(
+        HandoverCheck, on_delete=models.CASCADE, related_name="lines"
+    )
+    accessory = models.ForeignKey(
+        UnitAccessory,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="check_lines",
+    )
+    # Snapshots, so later edits to the accessory don't rewrite history.
+    name = models.CharField(max_length=255)
+    kind = models.CharField(max_length=20, default="accessory")
+    is_critical = models.BooleanField(default=False)
+    expected_quantity = models.PositiveIntegerField(default=0)
+    confirmed_quantity = models.PositiveIntegerField(default=0)
+    # Why confirmed < expected. Blank when everything was there.
+    issue = models.CharField(
+        max_length=20, choices=ISSUE_CHOICES, blank=True, default=""
+    )
+    note = models.TextField(blank=True, null=True)
+
+    class Meta:
+        ordering = ["line_id"]
+
+    @property
+    def shortfall(self):
+        return max(0, self.expected_quantity - self.confirmed_quantity)
+
 
 @receiver([post_save, post_delete], sender=BookingItem)
 def update_product_availability_on_item_change(sender, instance, **kwargs):
     if instance.product:
         instance.product.save()
 
+
 @receiver([post_save, post_delete], sender=Booking)
 def update_product_availability_on_booking_change(sender, instance, **kwargs):
+    # Skip expensive product availability recalculation if the booking status hasn't changed
+    update_fields = kwargs.get("update_fields")
+    if update_fields is not None and "status" not in update_fields:
+        return
+
     # This might be expensive, but necessary for the availability field to be current
     for item in instance.items.all():
         if item.product:
             item.product.save()
 
+
 @receiver([post_save, post_delete], sender=BookingItemUnit)
 def update_product_availability_on_unit_item_change(sender, instance, **kwargs):
     if instance.booking_item and instance.booking_item.product:
         instance.booking_item.product.save()
+
 
 @receiver([post_save, post_delete], sender=BookingItemUnit)
 def update_booking_and_item_status(sender, instance, **kwargs):
@@ -340,23 +764,70 @@ def update_booking_and_item_status(sender, instance, **kwargs):
     if instance.booking_item:
         item = instance.booking_item
         agg = item.units.aggregate(
-            total_picked_up=Sum('quantity_picked_up'),
-            total_returned_good=Sum('quantity_returned_good'),
-            total_returned_damaged=Sum('quantity_returned_damaged'),
+            total_picked_up=Sum("quantity_picked_up"),
+            total_returned_good=Sum("quantity_returned_good"),
+            total_returned_damaged=Sum("quantity_returned_damaged"),
         )
-        item.total_picked_up = agg['total_picked_up'] or 0
-        item.total_returned = (agg['total_returned_good'] or 0) + (agg['total_returned_damaged'] or 0)
-        item.save(update_fields=['total_picked_up', 'total_returned'])
+        item.total_picked_up = agg["total_picked_up"] or 0
+        item.total_returned = (agg["total_returned_good"] or 0) + (
+            agg["total_returned_damaged"] or 0
+        )
+        item.save(update_fields=["total_picked_up", "total_returned"])
 
         # Check Booking Status
         booking = item.booking
-        if booking.status in ['confirmed', 'picked_up', 'returned']:
+        if booking.status in [
+            "booked",
+            "confirmed",
+            "picked_up",
+            "returned",
+            "returned_incomplete",
+        ]:
             items = booking.items.all()
             total_picked_up = sum(i.total_picked_up for i in items)
             total_returned = sum(i.total_returned for i in items)
-            
-            # Booking is completed if everything picked up was returned
+
+            # Everything that went out has come back: the booking is done,
+            # unless a critical accessory came back missing or damaged.
             if total_picked_up > 0 and total_picked_up == total_returned:
-                if booking.status != 'completed':
-                    booking.status = 'completed'
-                    booking.save(update_fields=['status'])
+                incomplete = BookingItemUnit.objects.filter(
+                    booking_item__booking=booking, status="returned_incomplete"
+                ).exists()
+                new_status = "returned_incomplete" if incomplete else "returned"
+                if booking.status != new_status:
+                    booking.status = new_status
+                    booking.save(update_fields=["status"])
+
+
+class OrganizationBookingSettings(models.Model):
+    organization = models.OneToOneField(
+        Organization, on_delete=models.CASCADE, related_name="booking_settings"
+    )
+    available_days = models.JSONField(
+        default=list, help_text='List of available days, e.g., ["Monday", "Tuesday"]'
+    )
+    open_time = models.TimeField(null=True, blank=True)
+    close_time = models.TimeField(null=True, blank=True)
+    is_accepting_requests = models.BooleanField(default=True)
+    # Guests can pay online when requesting (or just send a request).
+    online_payments_enabled = models.BooleanField(default=True)
+    # Share of the booking total paid upfront online (1–100).
+    deposit_percent = models.PositiveSmallIntegerField(default=100)
+    storefront_name = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+        help_text="Custom name for the storefront",
+    )
+    public_url_slug = models.SlugField(
+        max_length=255,
+        unique=True,
+        null=True,
+        blank=True,
+        help_text="Custom slug for public marketplace URL",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Booking Settings for {self.organization.name}"
