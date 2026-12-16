@@ -47,16 +47,13 @@ const formatDate = (val?: string | null) => {
 export function PublicInvoiceView() {
   const { token } = useParams<{ token: string }>();
   const [invoice, setInvoice] = useState<any>(null);
-  const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<"pdf" | "details">("pdf");
 
   const pdfEndpoint = `${API_URL}/payment/public/invoices/${token}/pdf/`;
 
   useEffect(() => {
-    let objectUrl = "";
     (async () => {
       if (!token) {
         setError("Invalid invoice link.");
@@ -66,17 +63,10 @@ export function PublicInvoiceView() {
       setLoading(true);
       setError(null);
       try {
-        const [metaRes, pdfRes] = await Promise.all([
-          axios.get(`${API_URL}/payment/public/invoices/${token}/`),
-          axios.get(pdfEndpoint, { responseType: "blob" }).catch(() => null),
-        ]);
+        const metaRes = await axios.get(
+          `${API_URL}/payment/public/invoices/${token}/`,
+        );
         setInvoice(metaRes.data);
-        if (pdfRes?.data) {
-          objectUrl = window.URL.createObjectURL(
-            new Blob([pdfRes.data], { type: "application/pdf" }),
-          );
-          setPdfBlobUrl(objectUrl);
-        }
       } catch (err: any) {
         if (err?.response?.status === 404) {
           setError("This invoice link is invalid or no longer available.");
@@ -87,10 +77,6 @@ export function PublicInvoiceView() {
         setLoading(false);
       }
     })();
-
-    return () => {
-      if (objectUrl) window.URL.revokeObjectURL(objectUrl);
-    };
   }, [token]);
 
   const handleDownload = async () => {
@@ -199,31 +185,6 @@ export function PublicInvoiceView() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <div className="hidden md:flex bg-[var(--bg-app)] p-1 rounded-xl border border-[var(--border-soft)]">
-              <button
-                type="button"
-                onClick={() => setViewMode("pdf")}
-                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors ${
-                  viewMode === "pdf"
-                    ? "bg-[var(--bg-surface)] text-[var(--text-main)] shadow-sm"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
-                }`}
-              >
-                PDF View
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode("details")}
-                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors ${
-                  viewMode === "details"
-                    ? "bg-[var(--bg-surface)] text-[var(--text-main)] shadow-sm"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
-                }`}
-              >
-                Details
-              </button>
-            </div>
-
             <button
               type="button"
               onClick={() => window.print()}
@@ -252,23 +213,8 @@ export function PublicInvoiceView() {
       </header>
 
       <main className="max-w-5xl mx-auto px-4 sm:px-6 pt-6 space-y-6">
-        {/* Desktop PDF Viewer */}
-        {viewMode === "pdf" && pdfBlobUrl && (
-          <div className="hidden md:block bg-white rounded-2xl shadow-sm border border-[var(--border-soft)] overflow-hidden h-[82vh] min-h-[760px] print:hidden">
-            <iframe
-              src={pdfBlobUrl}
-              title={`Invoice ${invoice.invoice_number}`}
-              className="w-full h-full border-0"
-            />
-          </div>
-        )}
-
-        {/* Responsive Invoice Card (always shown on mobile, or on desktop in Details view / when printing) */}
-        <div
-          className={`${
-            viewMode === "pdf" && pdfBlobUrl ? "md:hidden print:block" : "block"
-          } bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-soft)] shadow-sm overflow-hidden`}
-        >
+        {/* Responsive Invoice Card */}
+        <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-soft)] shadow-sm overflow-hidden">
           {/* Header Banner */}
           <div className="p-6 sm:p-8 border-b border-[var(--border-soft)] flex flex-col sm:flex-row sm:items-start justify-between gap-6">
             <div className="space-y-1">
