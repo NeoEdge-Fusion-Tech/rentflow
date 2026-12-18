@@ -74,6 +74,7 @@ export function BookingValidation() {
   } | null>(null);
   const [params, setParams] = useSearchParams();
   const [scanning, setScanning] = useState(false);
+  const [assigningUnitId, setAssigningUnitId] = useState<number | null>(null);
   // Came here by scanning: after each check, go straight back to scanning.
   const [scanFlow, setScanFlow] = useState(params.get("scan") === "1");
   const [highlight, setHighlight] = useState<number | null>(null);
@@ -168,6 +169,29 @@ export function BookingValidation() {
     openedFromLink.current = false;
     load();
   }, [id]);
+
+  const handleAssignUnit = async (
+    bookingItemId: number,
+    productUnitId: number,
+  ) => {
+    if (!booking || assigningUnitId) return;
+    setAssigningUnitId(productUnitId);
+    try {
+      await ValidationService.assignUnit(booking.booking_id, {
+        booking_item_id: bookingItemId,
+        product_unit_id: productUnitId,
+      });
+      showNotification("Unit assigned to booking.", "success");
+      await load();
+    } catch (err: any) {
+      showNotification(
+        err.response?.data?.error || "Could not assign unit.",
+        "error",
+      );
+    } finally {
+      setAssigningUnitId(null);
+    }
+  };
 
   const back = () =>
     window.history.length > 1 ? navigate(-1) : navigate("/validation");
@@ -312,31 +336,116 @@ export function BookingValidation() {
 
       {/* Items */}
       <section className="mx-4 sm:mx-0 space-y-4">
-        {booking.items.map((item: any) => (
-          <div key={item.booking_item_id} className="space-y-2">
-            <h2 className="text-sm font-black text-[var(--text-main)] uppercase tracking-wider">
-              {item.product_name}{" "}
-              <span className="text-[var(--text-muted)]">×{item.quantity}</span>
-            </h2>
-            {item.units.length === 0 && (
-              <p className="text-sm text-[var(--text-muted)] p-4 bg-[var(--bg-surface)] rounded-2xl border border-dashed border-[var(--border-soft)]">
-                No unit assigned yet. Assign one from Bookings before checking
-                out.
-              </p>
-            )}
-            {item.units.map((unit: any) => (
-              <UnitCard
-                key={unit.booking_item_unit_id}
-                unit={unit}
-                highlight={highlight === unit.booking_item_unit_id}
-                onAction={(mode) => {
-                  setScanFlow(false);
-                  setAction({ unit, item, mode });
-                }}
-              />
-            ))}
-          </div>
-        ))}
+        {booking.items.map((item: any) => {
+          const unitNames = Array.from(
+            new Set(
+              (item.units || [])
+                .map((u: any) => u.unit_name)
+                .filter((n: any) => Boolean(n && String(n).trim())),
+            ),
+          ) as string[];
+          const assignedQty = (item.units || []).reduce(
+            (sum: number, u: any) => sum + (Number(u.quantity) || 0),
+            0,
+          );
+          const remainingUnassigned = Math.max(
+            0,
+            (Number(item.quantity) || 0) - assignedQty,
+          );
+          const primaryHeading =
+            unitNames.length === 1 ? unitNames[0] : item.product_name;
+          const showProductContext =
+            unitNames.length === 1 &&
+            item.product_name &&
+            unitNames[0].toLowerCase() !== item.product_name.toLowerCase();
+
+          return (
+            <div key={item.booking_item_id} className="space-y-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm font-black text-[var(--text-main)] uppercase tracking-wider">
+                  {primaryHeading}{" "}
+                  <span className="text-[var(--text-muted)]">
+                    ×{item.quantity}
+                  </span>
+                </h2>
+                {showProductContext && (
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-muted)]">
+                    {item.product_name}
+                  </span>
+                )}
+              </div>
+              {remainingUnassigned > 0 && (
+                <div className="p-4 bg-[var(--bg-surface)] rounded-2xl border border-dashed border-[var(--border-soft)] space-y-3">
+                  <p className="text-xs font-bold text-[var(--text-muted)]">
+                    {item.units.length === 0
+                      ? "No unit assigned yet. Select a unit below to check out:"
+                      : `${remainingUnassigned} more unit${
+                          remainingUnassigned === 1 ? "" : "s"
+                        } left to assign:`}
+                  </p>
+                  {item.available_units && item.available_units.length > 0 ? (
+                    <div className="space-y-2">
+                      {item.available_units.map((u: any) => (
+                        <div
+                          key={u.product_unit_id}
+                          className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-soft)]"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-[var(--text-main)] truncate">
+                              {u.unit_name || u.serial_number || "Unit"}
+                            </p>
+                            <p className="text-xs text-[var(--text-muted)] flex items-center gap-2 flex-wrap">
+                              {u.serial_number && (
+                                <span className="font-mono uppercase">
+                                  {u.unit_type === "bulk" ? "Code" : "SN"}:{" "}
+                                  {u.serial_number}
+                                </span>
+                              )}
+                              {u.stock_location && (
+                                <span>· {u.stock_location}</span>
+                              )}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={assigningUnitId === u.product_unit_id}
+                            onClick={() =>
+                              handleAssignUnit(
+                                item.booking_item_id,
+                                u.product_unit_id,
+                              )
+                            }
+                            className="shrink-0 px-3.5 py-2 rounded-xl bg-brand-primary text-brand-accent text-xs font-bold hover:opacity-90 disabled:opacity-50"
+                          >
+                            {assigningUnitId === u.product_unit_id
+                              ? "Assigning..."
+                              : "Assign"}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-[var(--text-muted)]">
+                      No available units found for this item. Assign one from
+                      Bookings before checking out.
+                    </p>
+                  )}
+                </div>
+              )}
+              {item.units.map((unit: any) => (
+                <UnitCard
+                  key={unit.booking_item_unit_id}
+                  unit={unit}
+                  highlight={highlight === unit.booking_item_unit_id}
+                  onAction={(mode) => {
+                    setScanFlow(false);
+                    setAction({ unit, item, mode });
+                  }}
+                />
+              ))}
+            </div>
+          );
+        })}
       </section>
 
       {action && (

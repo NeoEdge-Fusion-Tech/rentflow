@@ -20,7 +20,13 @@ from users.permissions import CanUseValidator
 from .models import Booking, BookingItemUnit, HandoverCheck, ProductUnit
 from .serializers import HandoverCheckSerializer
 
-VISIBLE_STATUSES = ["confirmed", "picked_up", "returned", "returned_incomplete"]
+VISIBLE_STATUSES = [
+    "booked",
+    "confirmed",
+    "picked_up",
+    "returned",
+    "returned_incomplete",
+]
 # Same statuses the scan endpoint accepts for a check out.
 CHECK_OUT_STATUSES = ["booked", "confirmed", "picked_up"]
 
@@ -100,7 +106,10 @@ class ValidationBookingListView(APIView):
         user = request.user
         if not user.organization_id:
             return Response([])
-        qs = _base_queryset(user).prefetch_related("items__product", "items__units")
+        qs = _base_queryset(user).prefetch_related(
+            "items__product",
+            "items__units__product_unit",
+        )
 
         tz = _org_tz(user.organization)
         date_param = request.query_params.get("date") or ""
@@ -137,6 +146,8 @@ class ValidationBookingListView(APIView):
                 | Q(client__last_name__icontains=search)
                 | Q(contact_name__icontains=search)
                 | Q(items__product__name__icontains=search)
+                | Q(items__units__product_unit__name__icontains=search)
+                | Q(items__units__product_unit__serial_number__icontains=search)
             )
             digits = search.lstrip("#")
             if digits.isdigit():
@@ -181,6 +192,15 @@ class ValidationBookingListView(APIView):
                     "items": [
                         {
                             "product_name": i.product.name if i.product else "",
+                            "unit_names": [
+                                bu.product_unit.name or bu.product_unit.serial_number
+                                for bu in i.units.all()
+                                if bu.product_unit
+                                and (
+                                    bu.product_unit.name
+                                    or bu.product_unit.serial_number
+                                )
+                            ],
                             "quantity": i.quantity_booked,
                         }
                         for i in b.items.all()
@@ -264,12 +284,47 @@ class ValidationBookingDetailView(APIView):
                         ).data,
                     }
                 )
+            assigned_qty = sum(u["quantity"] for u in units)
+            available_units = []
+            if assigned_qty < item.quantity_booked and item.product:
+                assigned_unit_ids = {bu.product_unit_id for bu in item.units.all()}
+                if booking.pickup_date and booking.return_date:
+                    avail_qs = item.product.get_available_units(
+                        booking.pickup_date,
+                        booking.return_date,
+                        exclude_booking_id=booking.booking_id,
+                    )
+                else:
+                    avail_qs = item.product.units.exclude(status="damaged")
+                for pu in avail_qs:
+                    if pu.product_unit_id in assigned_unit_ids:
+                        continue
+                    avail_qty = getattr(
+                        pu,
+                        "temp_available_qty",
+                        pu.quantity_available if pu.unit_type == "bulk" else 1,
+                    )
+                    if avail_qty <= 0:
+                        continue
+                    available_units.append(
+                        {
+                            "product_unit_id": pu.product_unit_id,
+                            "unit_name": pu.name,
+                            "serial_number": pu.serial_number,
+                            "unit_type": pu.unit_type,
+                            "stock_location": pu.stock_location,
+                            "available_quantity": avail_qty,
+                        }
+                    )
+
             items.append(
                 {
                     "booking_item_id": item.booking_item_id,
+                    "product_id": item.product_id,
                     "product_name": item.product.name if item.product else "",
                     "quantity": item.quantity_booked,
                     "units": units,
+                    "available_units": available_units,
                 }
             )
 
@@ -375,4 +430,67 @@ class ValidationLookupView(APIView):
                 "unit_type": unit.unit_type,
                 "matches": matches,
             }
+        )
+
+
+class ValidationAssignUnitView(APIView):
+    """Assign a physical ProductUnit to a BookingItem right from the validator."""
+
+    permission_classes = [permissions.IsAuthenticated, CanUseValidator]
+
+    def post(self, request, pk):
+        user = request.user
+        booking = get_object_or_404(_base_queryset(user), pk=pk)
+        booking_item_id = request.data.get("booking_item_id")
+        product_unit_id = request.data.get("product_unit_id")
+        if not booking_item_id or not product_unit_id:
+            return Response(
+                {"error": "booking_item_id and product_unit_id are required."},
+                status=400,
+            )
+
+        from .models import BookingItem
+
+        item = get_object_or_404(BookingItem, pk=booking_item_id, booking=booking)
+        unit = get_object_or_404(
+            ProductUnit,
+            pk=product_unit_id,
+            product=item.product,
+            product__organization_id=user.organization_id,
+        )
+
+        if item.units.filter(product_unit=unit).exists():
+            return Response(
+                {"error": "This unit is already assigned to this booking item."},
+                status=400,
+            )
+
+        assigned_qty = sum(u.quantity for u in item.units.all())
+        remaining = max(0, item.quantity_booked - assigned_qty)
+        if remaining <= 0:
+            return Response(
+                {"error": "All requested units for this item are already assigned."},
+                status=400,
+            )
+
+        if unit.unit_type == "bulk":
+            try:
+                requested = int(request.data.get("quantity") or remaining)
+            except (TypeError, ValueError):
+                requested = remaining
+            qty = max(1, min(requested, remaining))
+        else:
+            qty = 1
+
+        bu = BookingItemUnit.objects.create(
+            booking_item=item,
+            product_unit=unit,
+            organization=booking.organization,
+            quantity=qty,
+            pickup_date=booking.pickup_date,
+            return_date=booking.return_date,
+        )
+        return Response(
+            {"booking_item_unit_id": bu.booking_item_unit_id, "quantity": bu.quantity},
+            status=201,
         )

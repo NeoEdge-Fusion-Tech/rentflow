@@ -289,6 +289,8 @@ class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
 
     def create(self, validated_data):
         line_items_data = validated_data.pop("line_items", [])
+        if "notes" not in validated_data or validated_data.get("notes") is None:
+            validated_data["notes"] = "Thank you for your service"
         if not validated_data.get("currency"):
             organization = validated_data.get("organization")
             if organization and organization.currency:
@@ -466,6 +468,8 @@ class QuotationSerializer(TenantSerializerMixin, serializers.ModelSerializer):
 
     def create(self, validated_data):
         line_items_data = validated_data.pop("line_items", [])
+        if "notes" not in validated_data or validated_data.get("notes") is None:
+            validated_data["notes"] = "Thank you for your service"
         if not validated_data.get("currency"):
             organization = validated_data.get("organization")
             if organization and organization.currency:

@@ -83,7 +83,7 @@ export function InvoiceEditor() {
     discount_amount: (ocrData?.discount_amount || 0) as number | string,
     discount_percentage: 0 as number | string,
     tax_percentage: (ocrData?.tax_percentage || 0) as number | string,
-    notes: ocrData?.notes || "",
+    notes: ocrData?.notes || "Thank you for your service",
     title: ocrData?.title || "Invoice",
   });
   const [lineItems, setLineItems] = useState<LineItem[]>(() => {
@@ -246,7 +246,9 @@ export function InvoiceEditor() {
       discount_amount: parseFloat(inv.discount_amount) || 0,
       discount_percentage: parseFloat(inv.discount_percentage) || 0,
       tax_percentage: parseFloat(inv.tax_percentage) || 0,
-      notes: inv.notes || "",
+      notes: isDuplicate
+        ? inv.notes || "Thank you for your service"
+        : inv.notes || "",
       title: inv.title || "Invoice",
     }));
     setLineItems(

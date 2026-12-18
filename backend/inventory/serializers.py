@@ -521,6 +521,7 @@ class HandoverCheckSerializer(serializers.ModelSerializer):
 
 
 class BookingItemUnitSerializer(TenantSerializerMixin, serializers.ModelSerializer):
+    unit_name = serializers.ReadOnlyField(source="product_unit.name")
     serial_number = serializers.ReadOnlyField(source="product_unit.serial_number")
     status = serializers.ReadOnlyField()
     handover_checks = HandoverCheckSerializer(many=True, read_only=True)
@@ -532,6 +533,7 @@ class BookingItemUnitSerializer(TenantSerializerMixin, serializers.ModelSerializ
         fields = [
             "booking_item_unit_id",
             "product_unit",
+            "unit_name",
             "unit_type",
             "serial_number",
             "quantity",

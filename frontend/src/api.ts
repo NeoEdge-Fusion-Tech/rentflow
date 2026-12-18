@@ -378,6 +378,19 @@ export const ValidationService = {
       url: "/inventory/validation/lookup/",
       params: { code },
     }),
+  assignUnit: (
+    bookingId: number | string,
+    data: {
+      booking_item_id: number;
+      product_unit_id: number;
+      quantity?: number;
+    },
+  ) =>
+    api.request({
+      method: "post",
+      url: `/inventory/validation/bookings/${bookingId}/assign-unit/`,
+      data,
+    }),
 };
 
 /** Accessory checklists completed at check out / check in. */

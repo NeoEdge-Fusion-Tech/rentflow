@@ -15,6 +15,7 @@ from .views import (
 )
 
 from .validation_views import (
+    ValidationAssignUnitView,
     ValidationBookingDetailView,
     ValidationBookingListView,
     ValidationLookupView,
@@ -47,6 +48,11 @@ urlpatterns = [
         "validation/bookings/<int:pk>/",
         ValidationBookingDetailView.as_view(),
         name="validation-booking-detail",
+    ),
+    path(
+        "validation/bookings/<int:pk>/assign-unit/",
+        ValidationAssignUnitView.as_view(),
+        name="validation-assign-unit",
     ),
     path(
         "booking-settings/",

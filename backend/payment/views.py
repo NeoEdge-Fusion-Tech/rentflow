@@ -921,7 +921,7 @@ class QuotationViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
             discount_amount=quotation.discount_amount,
             discount_percentage=quotation.discount_percentage,
             tax_percentage=quotation.tax_percentage,
-            notes=quotation.notes,
+            notes=quotation.notes or "Thank you for your service",
             created_by=request.user,
         )
         line_items = list(quotation.line_items.all())

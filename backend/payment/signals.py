@@ -31,6 +31,7 @@ def create_invoice_on_booking_creation(sender, instance, created, **kwargs):
                 "discount_amount": instance.discount_amount or 0,
                 "discount_percentage": instance.discount_percentage or 0,
                 "total_amount": instance.total_amount,
+                "notes": "Thank you for your service",
                 "status": "issued",
                 "created_by": instance.created_by,
             },

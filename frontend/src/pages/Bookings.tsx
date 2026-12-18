@@ -511,6 +511,48 @@ export function Bookings() {
       bookingItems.every((i) => i.product_id),
   );
 
+  const buildUnitsPayload = (item: any) => {
+    const productId = item.product_id || item.product;
+    const productObj = products.find(
+      (p) => String(p.product_id) === String(productId),
+    );
+    const existingByUnitId = new Map<number, any>(
+      (item.units || []).map((u: any) => [
+        Number(u.product_unit_id || u.product_unit),
+        u,
+      ]),
+    );
+    const selectedIds: number[] = Array.isArray(item.selected_unit_ids)
+      ? item.selected_unit_ids.map((id: any) => Number(id))
+      : Array.from(existingByUnitId.keys());
+
+    return selectedIds.map((unitId) => {
+      const existing = existingByUnitId.get(unitId);
+      const unitObj =
+        productObj?.units?.find(
+          (u: any) => Number(u.product_unit_id) === unitId,
+        ) ||
+        availableUnitsMap[productId]?.find(
+          (u: any) => Number(u.product_unit_id) === unitId,
+        );
+      const isBulk = (unitObj?.unit_type || existing?.unit_type) === "bulk";
+      const qty =
+        selectedIds.length === 1 && isBulk
+          ? Math.max(1, Number(item.quantity_booked) || 1)
+          : existing?.quantity || 1;
+      return {
+        ...(existing?.booking_item_unit_id
+          ? { booking_item_unit_id: existing.booking_item_unit_id }
+          : {}),
+        product_unit: unitId,
+        quantity: qty,
+        quantity_picked_up: existing?.quantity_picked_up || 0,
+        quantity_returned_good: existing?.quantity_returned_good || 0,
+        quantity_returned_damaged: existing?.quantity_returned_damaged || 0,
+      };
+    });
+  };
+
   const handleCreateBooking = async () => {
     if (!validateForm()) return;
 
@@ -534,14 +576,7 @@ export function Bookings() {
           product: parseInt(item.product_id),
           quantity_booked: item.quantity_booked,
           unit_price: item.unit_price,
-          units: (item.units || []).map((u: any) => ({
-            booking_item_unit_id: u.booking_item_unit_id,
-            product_unit: u.product_unit,
-            quantity: u.quantity,
-            quantity_picked_up: u.quantity_picked_up || 0,
-            quantity_returned_good: u.quantity_returned_good || 0,
-            quantity_returned_damaged: u.quantity_returned_damaged || 0,
-          })),
+          units: buildUnitsPayload(item),
         })),
       };
 
@@ -677,14 +712,7 @@ export function Bookings() {
         product: item.product_id || item.product,
         quantity_booked: item.quantity_booked,
         unit_price: item.unit_price,
-        units: (item.units || []).map((u: any) => ({
-          booking_item_unit_id: u.booking_item_unit_id,
-          product_unit: u.product_unit,
-          quantity: u.quantity,
-          quantity_picked_up: u.quantity_picked_up || 0,
-          quantity_returned_good: u.quantity_returned_good || 0,
-          quantity_returned_damaged: u.quantity_returned_damaged || 0,
-        })),
+        units: buildUnitsPayload(item),
       }));
 
       const payload = {
@@ -3143,7 +3171,10 @@ export function Bookings() {
                                     </div>
                                   ) : (
                                     <span className="text-sm font-bold text-[var(--text-main)] block">
-                                      {item.product_name}
+                                      {item.units?.length === 1 &&
+                                      item.units[0].unit_name
+                                        ? item.units[0].unit_name
+                                        : item.product_name}
                                     </span>
                                   )}
                                   <div className="flex gap-3 mt-1">
@@ -3340,7 +3371,19 @@ export function Bookings() {
                                           )}
                                         >
                                           <div className="flex flex-col items-center gap-1">
-                                            <span>{unit.serial_number}</span>
+                                            <span>
+                                              {unit.name ||
+                                                unit.serial_number ||
+                                                "Unit"}
+                                            </span>
+                                            {unit.name &&
+                                              unit.serial_number &&
+                                              unit.name !==
+                                                unit.serial_number && (
+                                                <span className="text-[9px] opacity-75 font-mono">
+                                                  {unit.serial_number}
+                                                </span>
+                                              )}
                                             {(unit.quantity_picked_up > 0 ||
                                               unit.quantity_returned_good > 0 ||
                                               unit.quantity_returned_damaged >
@@ -3390,10 +3433,11 @@ export function Bookings() {
                                           <div className="flex items-center justify-between">
                                             <span className="text-[11px] font-black text-[var(--text-main)] flex items-center gap-2">
                                               <div className="w-1.5 h-1.5 bg-brand-primary rounded-full" />
-                                              {unit.unit_type === "bulk"
-                                                ? "Bulk Pool"
-                                                : unit.serial_number ||
-                                                  "Single Unit"}
+                                              {unit.unit_name ||
+                                                (unit.unit_type === "bulk"
+                                                  ? "Bulk Pool"
+                                                  : unit.serial_number ||
+                                                    "Single Unit")}
                                             </span>
                                             <span className="text-[10px] font-bold text-[var(--text-muted)] uppercase bg-[var(--bg-surface)] px-2 py-0.5 rounded border border-[var(--border-soft)]">
                                               {unit.unit_type}

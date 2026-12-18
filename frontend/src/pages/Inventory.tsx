@@ -89,6 +89,11 @@ export function Inventory() {
     unitName: string;
     identifier: string;
   } | null>(null);
+  const [previewImage, setPreviewImage] = useState<{
+    url: string;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
   const [currencySymbol, setCurrencySymbol] = useState(
     () => localStorage.getItem("currencySymbol") || "$",
   );
@@ -363,7 +368,8 @@ export function Inventory() {
       category_id: product.category.toString(),
       is_active: product.is_active,
       available_for_rental: product.available_for_rental || false,
-    });
+      image: product.image || null,
+    } as any);
     setUnits(
       product.units && product.units.length > 0
         ? product.units.map((u: any) => ({
@@ -379,6 +385,7 @@ export function Inventory() {
             unit: u.unit || "per_day",
             description: u.description || "",
             stock_location: u.stock_location || "",
+            image: u.image || null,
             accessories: u.accessories || [],
             // read-only breakdown fields
             quantity_available: u.quantity_available ?? 0,
@@ -1023,9 +1030,18 @@ export function Inventory() {
                     <span className="w-6 h-6 rounded-full bg-brand-primary/10 text-brand-primary text-xs font-bold flex items-center justify-center shrink-0">
                       {idx + 1}
                     </span>
-                    <div className="w-9 h-9 bg-[var(--bg-surface)] rounded-lg flex items-center justify-center text-[var(--text-muted)] shrink-0">
-                      <Package className="w-4 h-4" />
-                    </div>
+                    <InventoryThumb
+                      src={p.image || p.units?.find((u: any) => u.image)?.image}
+                      alt={p.name}
+                      size="w-9 h-9"
+                      onClick={(url) =>
+                        setPreviewImage({
+                          url,
+                          title: p.name,
+                          subtitle: category || undefined,
+                        })
+                      }
+                    />
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-semibold text-[var(--text-main)] truncate">
                         {p.name}
@@ -1327,9 +1343,23 @@ export function Inventory() {
                               >
                                 <ChevronRight className="w-3.5 h-3.5 sm:w-4 h-4 text-[var(--text-muted)]" />
                               </div>
-                              <div className="hidden sm:flex w-8 h-8 bg-[var(--bg-app)] rounded-lg items-center justify-center text-[var(--text-muted)] shrink-0">
-                                <Package className="w-4 h-4" />
-                              </div>
+                              <InventoryThumb
+                                src={
+                                  product.image ||
+                                  product.units?.find((u: any) => u.image)
+                                    ?.image
+                                }
+                                alt={product.name}
+                                size="hidden sm:flex w-9 h-9"
+                                onClick={(url) =>
+                                  setPreviewImage({
+                                    url,
+                                    title: product.name,
+                                    subtitle:
+                                      product.category_name || undefined,
+                                  })
+                                }
+                              />
                               <div className="min-w-0">
                                 <p className="text-xs sm:text-sm font-semibold text-[var(--text-main)] truncate">
                                   {product.name}
@@ -1475,30 +1505,51 @@ export function Inventory() {
                                         key={unit.product_unit_id}
                                         className="hover:bg-[var(--bg-app)] transition-colors align-top"
                                       >
-                                        <td className="px-5 py-4 min-w-[180px]">
-                                          <div className="text-sm font-semibold text-[var(--text-main)]">
-                                            {unit.name || "-"}
-                                          </div>
-                                          {unit.unit_type === "single" &&
-                                            unit.serial_number && (
-                                              <div className="text-xs font-mono text-[var(--text-muted)] mt-1">
-                                                SN: {unit.serial_number}
-                                              </div>
+                                        <td className="px-5 py-4 min-w-[200px]">
+                                          <div className="flex items-start gap-3">
+                                            {unit.image && (
+                                              <InventoryThumb
+                                                src={unit.image}
+                                                alt={unit.name || product.name}
+                                                size="w-10 h-10"
+                                                onClick={(url) =>
+                                                  setPreviewImage({
+                                                    url,
+                                                    title:
+                                                      unit.name || product.name,
+                                                    subtitle: unit.serial_number
+                                                      ? `SN: ${unit.serial_number}`
+                                                      : product.name,
+                                                  })
+                                                }
+                                              />
                                             )}
-                                          {unit.stock_location && (
-                                            <div className="flex items-center gap-1 text-xs text-[var(--text-muted)] mt-1">
-                                              <MapPin className="w-3 h-3 shrink-0" />
-                                              {unit.stock_location}
+                                            <div className="min-w-0">
+                                              <div className="text-sm font-semibold text-[var(--text-main)]">
+                                                {unit.name || "-"}
+                                              </div>
+                                              {unit.unit_type === "single" &&
+                                                unit.serial_number && (
+                                                  <div className="text-xs font-mono text-[var(--text-muted)] mt-1">
+                                                    SN: {unit.serial_number}
+                                                  </div>
+                                                )}
+                                              {unit.stock_location && (
+                                                <div className="flex items-center gap-1 text-xs text-[var(--text-muted)] mt-1">
+                                                  <MapPin className="w-3 h-3 shrink-0" />
+                                                  {unit.stock_location}
+                                                </div>
+                                              )}
+                                              {unit.description && (
+                                                <div
+                                                  className="text-xs text-[var(--text-muted)] mt-1 line-clamp-2 max-w-[260px]"
+                                                  title={unit.description}
+                                                >
+                                                  {unit.description}
+                                                </div>
+                                              )}
                                             </div>
-                                          )}
-                                          {unit.description && (
-                                            <div
-                                              className="text-xs text-[var(--text-muted)] mt-1 line-clamp-2 max-w-[260px]"
-                                              title={unit.description}
-                                            >
-                                              {unit.description}
-                                            </div>
-                                          )}
+                                          </div>
                                         </td>
                                         <td className="px-5 py-4 text-center">
                                           <span
@@ -1634,9 +1685,21 @@ export function Inventory() {
                           >
                             <ChevronRight className="w-4 h-4 text-[var(--text-muted)]" />
                           </div>
-                          <div className="w-8 h-8 bg-[var(--bg-app)] rounded-lg flex items-center justify-center text-[var(--text-muted)] shrink-0">
-                            <Package className="w-4 h-4" />
-                          </div>
+                          <InventoryThumb
+                            src={
+                              product.image ||
+                              product.units?.find((u: any) => u.image)?.image
+                            }
+                            alt={product.name}
+                            size="w-9 h-9"
+                            onClick={(url) =>
+                              setPreviewImage({
+                                url,
+                                title: product.name,
+                                subtitle: product.category_name || undefined,
+                              })
+                            }
+                          />
                           <div className="min-w-0">
                             <p className="font-bold text-[var(--text-main)] text-sm truncate">
                               {product.name}
@@ -1739,27 +1802,45 @@ export function Inventory() {
                               className="p-4 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-app)]"
                             >
                               <div className="flex items-start justify-between gap-3">
-                                <div className="min-w-0">
-                                  <p className="text-sm font-semibold text-[var(--text-main)] truncate">
-                                    {unit.name || "-"}
-                                  </p>
-                                  {unit.unit_type === "single" &&
-                                    unit.serial_number && (
-                                      <p className="text-xs font-mono text-[var(--text-muted)] mt-1">
-                                        SN: {unit.serial_number}
+                                <div className="flex items-start gap-3 min-w-0">
+                                  {unit.image && (
+                                    <InventoryThumb
+                                      src={unit.image}
+                                      alt={unit.name || product.name}
+                                      size="w-10 h-10"
+                                      onClick={(url) =>
+                                        setPreviewImage({
+                                          url,
+                                          title: unit.name || product.name,
+                                          subtitle: unit.serial_number
+                                            ? `SN: ${unit.serial_number}`
+                                            : product.name,
+                                        })
+                                      }
+                                    />
+                                  )}
+                                  <div className="min-w-0">
+                                    <p className="text-sm font-semibold text-[var(--text-main)] truncate">
+                                      {unit.name || "-"}
+                                    </p>
+                                    {unit.unit_type === "single" &&
+                                      unit.serial_number && (
+                                        <p className="text-xs font-mono text-[var(--text-muted)] mt-1">
+                                          SN: {unit.serial_number}
+                                        </p>
+                                      )}
+                                    {unit.stock_location && (
+                                      <p className="flex items-center gap-1 text-xs text-[var(--text-muted)] mt-1">
+                                        <MapPin className="w-3 h-3 shrink-0" />
+                                        {unit.stock_location}
                                       </p>
                                     )}
-                                  {unit.stock_location && (
-                                    <p className="flex items-center gap-1 text-xs text-[var(--text-muted)] mt-1">
-                                      <MapPin className="w-3 h-3 shrink-0" />
-                                      {unit.stock_location}
-                                    </p>
-                                  )}
-                                  {unit.description && (
-                                    <p className="text-xs text-[var(--text-muted)] mt-1 line-clamp-2">
-                                      {unit.description}
-                                    </p>
-                                  )}
+                                    {unit.description && (
+                                      <p className="text-xs text-[var(--text-muted)] mt-1 line-clamp-2">
+                                        {unit.description}
+                                      </p>
+                                    )}
+                                  </div>
                                 </div>
                                 <div className="flex items-center gap-1 shrink-0">
                                   <span
@@ -2077,17 +2158,30 @@ export function Inventory() {
                 <label className="block text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider mb-2">
                   Product Image
                 </label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={(e) =>
-                    setNewProduct({
-                      ...newProduct,
-                      image_file: e.target.files ? e.target.files[0] : null,
-                    } as any)
-                  }
-                  className="w-full bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl p-2 outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary text-[var(--text-main)] text-sm transition-all"
-                />
+                <div className="flex items-center gap-3">
+                  <FormImagePreview
+                    file={(newProduct as any).image_file}
+                    url={(newProduct as any).image}
+                    alt={newProduct.name || "Product"}
+                    onClick={(url) =>
+                      setPreviewImage({
+                        url,
+                        title: newProduct.name || "Product Image",
+                      })
+                    }
+                  />
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) =>
+                      setNewProduct({
+                        ...newProduct,
+                        image_file: e.target.files ? e.target.files[0] : null,
+                      } as any)
+                    }
+                    className="flex-1 min-w-0 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl p-2 outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary text-[var(--text-main)] text-sm transition-all"
+                  />
+                </div>
               </div>
 
               <div className="mt-6 pt-4 border-t border-[var(--border-subtle)]">
@@ -2267,19 +2361,35 @@ export function Inventory() {
                               <label className="block text-[10px] font-bold text-[var(--text-muted)] uppercase tracking-wider mb-1">
                                 Unit Image
                               </label>
-                              <input
-                                type="file"
-                                accept="image/*"
-                                onChange={(e) => {
-                                  const file = e.target.files?.[0];
-                                  if (file) {
-                                    const newUnits = [...units];
-                                    newUnits[i].image_file = file;
-                                    setUnits(newUnits);
+                              <div className="flex items-center gap-2.5">
+                                <FormImagePreview
+                                  file={u.image_file}
+                                  url={u.image}
+                                  alt={u.name || `Unit ${i + 1}`}
+                                  onClick={(url) =>
+                                    setPreviewImage({
+                                      url,
+                                      title: u.name || `Unit ${i + 1}`,
+                                      subtitle: u.serial_number
+                                        ? `SN: ${u.serial_number}`
+                                        : undefined,
+                                    })
                                   }
-                                }}
-                                className="w-full text-sm text-[var(--text-muted)] file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-sm file:font-semibold file:bg-brand-primary/10 file:text-brand-primary hover:file:bg-brand-primary/20"
-                              />
+                                />
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    if (file) {
+                                      const newUnits = [...units];
+                                      newUnits[i].image_file = file;
+                                      setUnits(newUnits);
+                                    }
+                                  }}
+                                  className="flex-1 min-w-0 text-sm text-[var(--text-muted)] file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-brand-primary/10 file:text-brand-primary hover:file:bg-brand-primary/20"
+                                />
+                              </div>
                             </div>
 
                             {unit.unit_type === "single" ? (
@@ -3485,7 +3595,131 @@ export function Inventory() {
           </div>
         </div>
       )}
+
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          onClick={() => setPreviewImage(null)}
+        >
+          <div
+            className="relative bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-soft)]">
+              <div className="min-w-0">
+                <p className="font-bold text-sm text-[var(--text-main)] truncate">
+                  {previewImage.title}
+                </p>
+                {previewImage.subtitle && (
+                  <p className="text-xs text-[var(--text-muted)] truncate">
+                    {previewImage.subtitle}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewImage(null)}
+                aria-label="Close preview"
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="bg-[var(--bg-app)] flex items-center justify-center p-4 max-h-[75vh]">
+              <img
+                src={previewImage.url}
+                alt={previewImage.title}
+                className="max-h-[65vh] max-w-full rounded-xl object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+function InventoryThumb({
+  src,
+  alt,
+  size = "w-9 h-9",
+  onClick,
+}: {
+  src?: string | null;
+  alt: string;
+  size?: string;
+  onClick?: (url: string) => void;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (!src || failed) {
+    return (
+      <div
+        className={cn(
+          "bg-[var(--bg-app)] border border-[var(--border-subtle)] rounded-lg flex items-center justify-center text-[var(--text-muted)] shrink-0",
+          size,
+        )}
+      >
+        <Package className="w-4 h-4" />
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick?.(src);
+      }}
+      title="View image"
+      className={cn(
+        "rounded-lg overflow-hidden border border-[var(--border-soft)] bg-white shrink-0 hover:ring-2 hover:ring-brand-primary transition-all cursor-zoom-in",
+        size,
+      )}
+    >
+      <img
+        src={src}
+        alt={alt}
+        className="w-full h-full object-cover"
+        onError={() => setFailed(true)}
+      />
+    </button>
+  );
+}
+
+function FormImagePreview({
+  file,
+  url,
+  alt,
+  onClick,
+}: {
+  file?: File | null;
+  url?: string | null;
+  alt: string;
+  onClick?: (src: string) => void;
+}) {
+  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!file) {
+      setObjectUrl(null);
+      return;
+    }
+    const created = URL.createObjectURL(file);
+    setObjectUrl(created);
+    return () => URL.revokeObjectURL(created);
+  }, [file]);
+
+  const src = objectUrl || url;
+  if (!src) return null;
+
+  return (
+    <InventoryThumb src={src} alt={alt} size="w-11 h-11" onClick={onClick} />
   );
 }
 

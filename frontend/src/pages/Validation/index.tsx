@@ -173,7 +173,7 @@ export function Validation() {
     ValidationService.getBookings({
       ...(isRange
         ? { from: rangeFrom || undefined, to: rangeTo || undefined }
-        : { date }),
+        : { date: search ? "all" : date }),
       search: search || undefined,
       phase: phase || undefined,
     })
@@ -301,6 +301,21 @@ export function Validation() {
             className="w-full h-12 pl-10 pr-4 bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-2xl outline-none focus:ring-2 focus:ring-brand-primary/10 focus:border-brand-primary"
           />
         </div>
+        {search && !isRange && !allDates && (
+          <p className="text-xs text-[var(--text-muted)] px-1 flex items-center justify-between">
+            <span>Searching across all dates for “{search}”.</span>
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                setParam("q", null);
+              }}
+              className="font-bold text-brand-primary hover:underline"
+            >
+              Clear search
+            </button>
+          </p>
+        )}
 
         {isRange ? (
           <div className="flex items-center gap-2">
@@ -519,17 +534,23 @@ export function Validation() {
                     </div>
 
                     <div className="mt-3 flex flex-wrap gap-1.5">
-                      {b.items.map((i: any, idx: number) => (
-                        <span
-                          key={idx}
-                          className="px-2 py-1 bg-[var(--bg-app)] rounded-md text-[11px] font-medium text-[var(--text-main)]"
-                        >
-                          {i.product_name}{" "}
-                          <span className="font-bold text-[var(--text-muted)]">
-                            ×{i.quantity}
+                      {b.items.map((i: any, idx: number) => {
+                        const label =
+                          i.unit_names?.length > 0
+                            ? i.unit_names.join(", ")
+                            : i.product_name;
+                        return (
+                          <span
+                            key={idx}
+                            className="px-2 py-1 bg-[var(--bg-app)] rounded-md text-[11px] font-medium text-[var(--text-main)]"
+                          >
+                            {label}{" "}
+                            <span className="font-bold text-[var(--text-muted)]">
+                              ×{i.quantity}
+                            </span>
                           </span>
-                        </span>
-                      ))}
+                        );
+                      })}
                     </div>
 
                     <p className="mt-3 text-xs text-[var(--text-muted)] tabular-nums">
