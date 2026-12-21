@@ -295,3 +295,120 @@ class RecordPaymentReceiptTest(TestCase):
         )
         self.assertEqual(res.status_code, 200)
         self.assertEqual(len(res.data), 1)
+
+
+class BookingInvoiceSyncTest(TestCase):
+    """A booking's invoice keeps subtotal/total consistent and counts each
+    payment once."""
+
+    def setUp(self):
+        from django.utils import timezone
+        from rest_framework.test import APIClient
+        from inventory.models import Booking, BookingItem, Product, ProductCategory
+
+        User = get_user_model()
+        self.org = Organization.objects.create(name="Sync Org", email="s@org.com")
+        self.user = User.objects.create(
+            username="syncer",
+            email="syncer@example.com",
+            organization=self.org,
+            role="admin",
+        )
+        customer = Client.objects.create(organization=self.org, first_name="C")
+        category = ProductCategory.objects.create(organization=self.org, name="Cams")
+        self.camera = Product.objects.create(
+            organization=self.org, category=category, name="Camera"
+        )
+        self.light = Product.objects.create(
+            organization=self.org, category=category, name="Light"
+        )
+        self.booking = Booking.objects.create(
+            organization=self.org,
+            client=customer,
+            status="confirmed",
+            pickup_date=timezone.now(),
+            return_date=timezone.now() + timezone.timedelta(days=2),
+            total_amount=Decimal("12500"),
+        )
+        self.cam_item = BookingItem.objects.create(
+            booking=self.booking,
+            product=self.camera,
+            quantity_booked=1,
+            unit_price=Decimal("10000"),
+            total_price=Decimal("10000"),
+        )
+        BookingItem.objects.create(
+            booking=self.booking,
+            product=self.light,
+            quantity_booked=1,
+            unit_price=Decimal("2500"),
+            total_price=Decimal("2500"),
+        )
+        self.invoice = Invoice.objects.get(booking=self.booking)
+        self.api = APIClient()
+        self.api.force_authenticate(self.user)
+
+    def _pay(self, amount):
+        return self.api.post(
+            f"/api/payment/invoices/{self.invoice.pk}/record_payment/",
+            {"amount": amount},
+            format="json",
+        )
+
+    def test_invoice_totals_follow_line_items(self):
+        self.invoice.refresh_from_db()
+        self.assertEqual(self.invoice.subtotal, Decimal("12500"))
+        self.assertEqual(self.invoice.total_amount, Decimal("12500"))
+
+    def test_booking_total_does_not_override_invoice_total(self):
+        # A booking whose stored total disagrees with its items must not push
+        # that figure onto the invoice.
+        self.booking.total_amount = Decimal("17500")
+        self.booking.save()
+        self.invoice.refresh_from_db()
+        self.assertEqual(self.invoice.subtotal, Decimal("12500"))
+        self.assertEqual(self.invoice.total_amount, Decimal("12500"))
+
+    def test_item_price_change_updates_issued_invoice(self):
+        self.cam_item.unit_price = Decimal("15000")
+        self.cam_item.total_price = Decimal("15000")
+        self.cam_item.save()
+        self.invoice.refresh_from_db()
+        self.assertEqual(self.invoice.subtotal, Decimal("17500"))
+        self.assertEqual(self.invoice.total_amount, Decimal("17500"))
+
+    def test_booking_discount_applies_to_invoice_total(self):
+        self.booking.discount_amount = Decimal("500")
+        self.booking.save()
+        self.invoice.refresh_from_db()
+        self.assertEqual(self.invoice.subtotal, Decimal("12500"))
+        self.assertEqual(self.invoice.total_amount, Decimal("12000"))
+
+    def test_partial_payment_counted_once(self):
+        res = self._pay("5000")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(Decimal(res.data["amount_paid"]), Decimal("5000"))
+        self.assertEqual(res.data["status"], "partially_paid")
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.amount_paid, Decimal("5000"))
+        self.assertEqual(self.booking.payment_status, "partial")
+
+    def test_full_payment_counted_once_and_no_phantom_payment(self):
+        from payment.models import Payment
+
+        res = self._pay("12500")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(Decimal(res.data["amount_paid"]), Decimal("12500"))
+        self.assertEqual(res.data["status"], "paid")
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.amount_paid, Decimal("12500"))
+        self.assertEqual(self.booking.payment_status, "paid")
+        self.assertEqual(Payment.objects.filter(booking=self.booking).count(), 1)
+
+    def test_two_payments_sum_correctly(self):
+        self._pay("5000")
+        res = self._pay("7500")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(Decimal(res.data["amount_paid"]), Decimal("12500"))
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.amount_paid, Decimal("12500"))

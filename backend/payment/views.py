@@ -446,6 +446,12 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         from django.db import transaction
 
         with transaction.atomic():
+            # Taking money on a draft issues it, so the signals below can move
+            # it to partially_paid / paid (Invoice.save never leaves draft).
+            if invoice.status == "draft":
+                invoice.status = "issued"
+                invoice.save(update_fields=["status"])
+
             payment = Payment.objects.create(
                 invoice_record=invoice,
                 booking=invoice.booking,
@@ -472,21 +478,10 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                     uploaded_by=request.user,
                 )
 
-            invoice.amount_paid = invoice.amount_paid + amount
-            if invoice.amount_paid >= invoice.total_amount:
-                invoice.status = "paid"
-            elif invoice.amount_paid > 0:
-                invoice.status = "partially_paid"
-            invoice.save(update_fields=["amount_paid", "status"])
-
-            # update linked booking
-            if invoice.booking:
-                booking = invoice.booking
-                booking.amount_paid = booking.amount_paid + amount
-                if booking.amount_paid >= booking.total_amount:
-                    booking.payment_status = "paid"
-                booking.save(update_fields=["amount_paid", "payment_status"])
-
+        # The Payment post_save signal recomputes amount_paid/status on the
+        # invoice and booking from the payment records; adding `amount` here
+        # as well would count it twice.
+        invoice.refresh_from_db()
         return Response(InvoiceSerializer(invoice, context={"request": request}).data)
 
     @action(detail=False, methods=["get"])
@@ -1118,21 +1113,8 @@ class PaystackWebhookView(APIView):
                     payment_date=timezone.now(),
                     invoice_id=reference,
                 )
-
-                invoice.amount_paid = float(invoice.amount_paid) + float(amount_paid)
-                if invoice.amount_paid >= invoice.total_amount:
-                    invoice.status = "paid"
-                invoice.save(update_fields=["amount_paid", "status"])
-
-                # Also update the linked booking if present
-                if invoice.booking:
-                    booking = invoice.booking
-                    booking.amount_paid = float(booking.amount_paid) + float(
-                        amount_paid
-                    )
-                    if booking.amount_paid >= booking.total_amount:
-                        booking.payment_status = "paid"
-                    booking.save(update_fields=["payment_status", "amount_paid"])
+                # amount_paid/status on the invoice and booking are recomputed
+                # from payment records by the Payment post_save signal.
                 logger.info(
                     f"Invoice {invoice.invoice_number} received payment via Paystack ref {reference}"
                 )

@@ -484,6 +484,35 @@ class ValidatorAppTests(KitTestCase):
         self.assertEqual(first.status, "pending")
         self.assertEqual(second.status, "picked_up")
 
+    def test_unit_without_serial_is_checked_by_booking_line(self):
+        unit = self.make_unit(None, unit_type="bulk", quantity=2)
+        bu = self.book(unit, quantity=2)
+
+        res = self.scan(
+            action="pickup",
+            quantity=2,
+            booking_item_unit_id=bu.booking_item_unit_id,
+        )
+
+        self.assertEqual(res.status_code, 200, res.json())
+        bu.refresh_from_db()
+        self.assertEqual(bu.quantity_picked_up, 2)
+
+    def test_no_serial_and_no_booking_line_is_rejected(self):
+        self.assertEqual(self.scan(action="pickup").status_code, 400)
+
+    def test_booking_line_from_another_org_is_not_found(self):
+        other = Organization.objects.create(name="Other", email="o@example.com")
+        product = Product.objects.create(
+            organization=other,
+            category=ProductCategory.objects.create(organization=other, name="X"),
+            name="Theirs",
+        )
+        theirs = ProductUnit.objects.create(product=product, unit_type="bulk")
+        bu = self.book(theirs)
+        res = self.scan(action="pickup", booking_item_unit_id=bu.booking_item_unit_id)
+        self.assertEqual(res.status_code, 404)
+
     def test_access_by_role(self):
         from users.models import OrganizationMembership, Role
         from users.roles import ensure_default_roles

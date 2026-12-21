@@ -784,15 +784,13 @@ function HandoverSheet({
   };
 
   const start = () => {
-    if (!unit.serial_number) {
-      setError("This unit has no serial or code, so it can't be checked.");
-      return;
-    }
+    // Units without a serial/code (often bulk stock) are found by their
+    // booking line instead.
     const body: any = {
-      serial_number: unit.serial_number,
       action: isIn ? "return" : "pickup",
       booking_item_unit_id: unit.booking_item_unit_id,
     };
+    if (unit.serial_number) body.serial_number = unit.serial_number;
     if (isBulk) {
       if (isIn) {
         body.qty_good = qty - damaged;

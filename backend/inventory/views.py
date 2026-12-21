@@ -862,18 +862,24 @@ class ScanItemAPIView(APIView):
         if request.data.get("booking_item_unit_id"):
             target["pk"] = request.data["booking_item_unit_id"]
 
-        if not serial_number:
+        if not serial_number and not target:
             return Response(
                 {"error": "Serial number is required"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        if serial_number:
+            unit_lookup = {"serial_number": serial_number}
+        else:
+            # No serial/code on the unit (common for bulk stock): the validator
+            # names the booking line instead, so resolve the unit through it.
+            unit_lookup = {"bookingitemunit__pk": target["pk"]}
         try:
             unit = ProductUnit.objects.select_related("product").get(
                 product__organization_id=request.user.organization_id,
-                serial_number=serial_number,
+                **unit_lookup,
             )
-        except ProductUnit.DoesNotExist:
+        except (ProductUnit.DoesNotExist, ValueError):
             return Response(
                 {"error": "Unit not found on this account"},
                 status=status.HTTP_404_NOT_FOUND,

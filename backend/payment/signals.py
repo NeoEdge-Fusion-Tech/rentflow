@@ -3,6 +3,29 @@ from django.dispatch import receiver
 from inventory.models import Booking
 from .models import Payment, Invoice, Receipt
 from django.db.models import Sum
+from .utils import compute_invoice_totals
+
+# Invoices whose line items and totals still follow the booking. Once money
+# has been taken (partially_paid / paid) or the invoice is cancelled, the
+# invoice is left as it was issued.
+INVOICE_SYNCABLE_STATUSES = ("draft", "issued")
+
+
+def _apply_invoice_totals(invoice):
+    """Recompute subtotal/tax/total from the invoice's line items.
+
+    Sets the fields on `invoice` without saving and returns their names.
+    """
+    subtotal, _discount, tax_amount, total_amount = compute_invoice_totals(
+        invoice.line_items.all(),
+        discount_amount=invoice.discount_amount,
+        discount_percentage=invoice.discount_percentage,
+        tax_percentage=invoice.tax_percentage,
+    )
+    invoice.subtotal = subtotal
+    invoice.tax_amount = tax_amount
+    invoice.total_amount = total_amount
+    return ["subtotal", "tax_amount", "total_amount"]
 
 
 @receiver(post_save, sender=Booking)
@@ -37,13 +60,20 @@ def create_invoice_on_booking_creation(sender, instance, created, **kwargs):
             },
         )
     else:
-        # If booking total amount or payment status changed, update invoice
+        # Keep the invoice in step with booking discounts and payments. The
+        # invoice total is never copied from the booking: it is always computed
+        # from the invoice's own line items so subtotal and total can't diverge.
         invoice = Invoice.objects.filter(booking=instance).first()
         if invoice:
             updated_fields = []
-            if invoice.total_amount != instance.total_amount:
-                invoice.total_amount = instance.total_amount
-                updated_fields.append("total_amount")
+            if invoice.status in INVOICE_SYNCABLE_STATUSES and (
+                invoice.discount_amount != (instance.discount_amount or 0)
+                or invoice.discount_percentage != (instance.discount_percentage or 0)
+            ):
+                invoice.discount_amount = instance.discount_amount or 0
+                invoice.discount_percentage = instance.discount_percentage or 0
+                updated_fields += ["discount_amount", "discount_percentage"]
+                updated_fields += _apply_invoice_totals(invoice)
 
             # Sync payment status to invoice
             if instance.payment_status == "paid" and invoice.status != "paid":
@@ -57,7 +87,8 @@ def create_invoice_on_booking_creation(sender, instance, created, **kwargs):
 
             if invoice.amount_paid != instance.amount_paid:
                 invoice.amount_paid = instance.amount_paid
-                updated_fields.append("amount_paid")
+                # Invoice.save derives status from amount_paid; persist it.
+                updated_fields += ["amount_paid", "status"]
 
             if updated_fields:
                 invoice.save(update_fields=updated_fields)
@@ -111,7 +142,24 @@ def create_payment_on_booking_paid(sender, instance, **kwargs):
 def update_booking_paid_amount(sender, instance, **kwargs):
     """
     Sync the linked Booking's amount_paid when a payment status changes.
+
+    Payments are the source of truth for amount_paid: callers create the
+    Payment and must not also add its amount to the booking/invoice by hand,
+    or it is counted twice. A booking-linked invoice gets its amount_paid from
+    the booking's post_save sync; a standalone invoice is summed here.
     """
+    if instance.invoice_record_id and not instance.booking_id:
+        invoice = instance.invoice_record
+        total_paid = (
+            Payment.objects.filter(
+                invoice_record=invoice, status="completed"
+            ).aggregate(total=Sum("amount"))["total"]
+            or 0
+        )
+        if invoice.amount_paid != total_paid:
+            invoice.amount_paid = total_paid
+            invoice.save(update_fields=["amount_paid", "status"])
+
     if instance.booking:
         booking = instance.booking
         total_paid = (
@@ -124,6 +172,13 @@ def update_booking_paid_amount(sender, instance, **kwargs):
         if booking.amount_paid != total_paid:
             booking.amount_paid = total_paid
             booking.save(update_fields=["amount_paid", "payment_status"])
+        else:
+            # Booking already agrees, so its post_save sync won't run: bring
+            # the booking's invoice in line directly.
+            invoice = Invoice.objects.filter(booking=booking).first()
+            if invoice and invoice.amount_paid != total_paid:
+                invoice.amount_paid = total_paid
+                invoice.save(update_fields=["amount_paid", "status"])
 
 
 from django.db.models.signals import post_delete
@@ -142,7 +197,7 @@ def _unit_line_item_name(product, unit):
 def sync_booking_items_to_invoice(booking):
     invoice = Invoice.objects.filter(booking=booking).first()
     # Only sync if invoice is in a mutable state
-    if not invoice or invoice.status not in ["draft", "issued"]:
+    if not invoice or invoice.status not in INVOICE_SYNCABLE_STATUSES:
         return
 
     # Clear existing items and recreate to ensure exact match
@@ -181,11 +236,7 @@ def sync_booking_items_to_invoice(booking):
             )
             position += 1
 
-    # Recalculate totals
-    subtotal = sum(i.total for i in invoice.line_items.all())
-    invoice.subtotal = subtotal
-    # If the invoice relies on booking total directly, it is already handled by the booking post_save signal
-    invoice.save(update_fields=["subtotal"])
+    invoice.save(update_fields=_apply_invoice_totals(invoice))
 
 
 @receiver(post_save, sender=BookingItem)
