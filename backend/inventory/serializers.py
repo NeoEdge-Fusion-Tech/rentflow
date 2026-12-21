@@ -15,6 +15,7 @@ from .models import (
 
 from users.mixins import TenantSerializerMixin
 from .booking_rules import normalize_days
+from .booking_totals import discounted_booking_total, recalculate_booking_total
 
 
 class OrganizationBookingSettingsSerializer(serializers.ModelSerializer):
@@ -800,15 +801,11 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
                 price = first_unit.rental_price if first_unit else 0
             total += price * qty
 
-        # Apply discount logic
-        discount_amt = validated_data.get("discount_amount", 0)
-        discount_pct = validated_data.get("discount_percentage", 0)
-
-        if discount_pct > 0:
-            total = total * (1 - (discount_pct / 100))
-        total -= discount_amt
-
-        validated_data["total_amount"] = max(0, total)
+        validated_data["total_amount"] = discounted_booking_total(
+            total,
+            validated_data.get("discount_amount", 0),
+            validated_data.get("discount_percentage", 0),
+        )
 
         booking = Booking.objects.create(**validated_data)
         for item_data in items_data:
@@ -848,7 +845,6 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
                 item.booking_item_id: item for item in instance.items.all()
             }
 
-            new_total = 0
             for item_data in items_data:
                 item_id = item_data.get("booking_item_id")
                 units_data = item_data.pop("units", [])
@@ -873,8 +869,6 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
                     booking_item = BookingItem.objects.create(
                         booking=instance, **item_data
                     )
-
-                new_total += booking_item.total_price
 
                 # Sync Units
                 if units_data is not None:
@@ -919,14 +913,7 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             for item in existing_items.values():
                 item.delete()
 
-            # Recalculate total_amount with discounts
-            discount_amt = instance.discount_amount
-            discount_pct = instance.discount_percentage
-
-            if discount_pct > 0:
-                new_total = new_total * (1 - (discount_pct / 100))
-            new_total -= discount_amt
-            instance.total_amount = max(0, new_total)
-
+        # Recalculate on every edit so a discount-only change updates the total.
+        recalculate_booking_total(instance)
         instance.save()
         return instance

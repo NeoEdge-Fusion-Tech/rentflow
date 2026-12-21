@@ -654,6 +654,29 @@ export function Bookings() {
     }
   };
 
+  // The booking and its invoice share one discount: saving it here also
+  // updates the invoice (and a discount set on the invoice shows up here).
+  const handleUpdateDiscount = async (
+    bookingId: number,
+    discountAmount: number,
+    discountPercentage: number,
+  ) => {
+    try {
+      setIsLoading(true);
+      const res = await BookingService.patch(bookingId, {
+        discount_amount: discountPercentage > 0 ? 0 : discountAmount,
+        discount_percentage: discountPercentage,
+      });
+      setSelectedBooking(res.data);
+      fetchBookings();
+      showNotification("Discount saved to booking and invoice", "success");
+    } catch (e) {
+      showNotification("Failed to update discount", "error");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const fetchBookings = async () => {
     try {
       setIsLoading(true);
@@ -3716,6 +3739,122 @@ export function Bookings() {
                           </div>
                         </div>
 
+                        {(() => {
+                          const discPct = parseFloat(
+                            selectedBooking.discount_percentage || 0,
+                          );
+                          const discAmt = parseFloat(
+                            selectedBooking.discount_amount || 0,
+                          );
+                          const itemsTotal = (
+                            selectedBooking.items || []
+                          ).reduce(
+                            (acc: number, item: any) =>
+                              acc + parseFloat(item.total_price || 0),
+                            0,
+                          );
+                          const discVal =
+                            discPct > 0
+                              ? itemsTotal * (discPct / 100)
+                              : discAmt;
+                          if (discVal <= 0) return null;
+                          return (
+                            <div className="flex justify-between text-xs font-bold text-[var(--text-muted)] px-1">
+                              <span>
+                                Subtotal{" "}
+                                <RevenueDisplay
+                                  amount={`${currencySymbol}${formatCurrency(
+                                    itemsTotal,
+                                  )}`}
+                                />
+                              </span>
+                              <span className="text-rose-500">
+                                Discount{discPct > 0 ? ` (${discPct}%)` : ""} −
+                                <RevenueDisplay
+                                  amount={`${currencySymbol}${formatCurrency(
+                                    discVal,
+                                  )}`}
+                                />
+                              </span>
+                            </div>
+                          );
+                        })()}
+
+                        {/* Discount Update Row (shared with the invoice) */}
+                        <div
+                          key={`discount-${selectedBooking.booking_id}-${selectedBooking.discount_amount}-${selectedBooking.discount_percentage}`}
+                          className="flex flex-wrap items-end gap-2 p-3 bg-[var(--bg-app)] rounded-2xl border border-[var(--border-soft)]"
+                        >
+                          <div className="flex-1 min-w-[120px] space-y-1">
+                            <label className="block text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest">
+                              Discount ({currencySymbol})
+                            </label>
+                            <input
+                              id="discountAmountInput"
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              defaultValue={
+                                parseFloat(
+                                  selectedBooking.discount_amount || 0,
+                                ) || ""
+                              }
+                              onChange={() => {
+                                const pct = document.getElementById(
+                                  "discountPercentInput",
+                                ) as HTMLInputElement;
+                                if (pct) pct.value = "";
+                              }}
+                              placeholder="0"
+                              className="w-full text-xs font-bold bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-xl px-3 py-2 outline-none focus:border-brand-primary transition-all text-[var(--text-main)]"
+                            />
+                          </div>
+                          <div className="flex-1 min-w-[100px] space-y-1">
+                            <label className="block text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest">
+                              Or %
+                            </label>
+                            <input
+                              id="discountPercentInput"
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              max="100"
+                              defaultValue={
+                                parseFloat(
+                                  selectedBooking.discount_percentage || 0,
+                                ) || ""
+                              }
+                              onChange={() => {
+                                const amt = document.getElementById(
+                                  "discountAmountInput",
+                                ) as HTMLInputElement;
+                                if (amt) amt.value = "";
+                              }}
+                              placeholder="0"
+                              className="w-full text-xs font-bold bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-xl px-3 py-2 outline-none focus:border-brand-primary transition-all text-[var(--text-main)]"
+                            />
+                          </div>
+                          <button
+                            onClick={() => {
+                              const amt = document.getElementById(
+                                "discountAmountInput",
+                              ) as HTMLInputElement;
+                              const pct = document.getElementById(
+                                "discountPercentInput",
+                              ) as HTMLInputElement;
+                              handleUpdateDiscount(
+                                selectedBooking.booking_id,
+                                parseFloat(amt?.value) || 0,
+                                parseFloat(pct?.value) || 0,
+                              );
+                            }}
+                            disabled={isLoading}
+                            className="px-3 py-2 bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 font-black text-[10px] uppercase rounded-xl hover:bg-emerald-500/20 transition-all disabled:opacity-50 whitespace-nowrap"
+                          >
+                            Save
+                          </button>
+                        </div>
+
                         {/* Amount Paid Update Row */}
                         <div className="flex flex-wrap gap-2 p-3 bg-[var(--bg-app)] rounded-2xl border border-[var(--border-soft)]">
                           <div className="flex-1 min-w-[140px] space-y-1">
@@ -4216,18 +4355,6 @@ export function Bookings() {
               >
                 <CheckCircle2 className="w-4 h-4" />
                 Confirm Order
-              </button>
-
-              <button
-                onClick={() =>
-                  navigate(
-                    `/invoices/new?booking_id=${lastCreatedBooking.booking_id}`,
-                  )
-                }
-                className="w-full py-4 bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] font-black text-sm uppercase tracking-[0.2em] rounded-2xl hover:bg-[var(--border-soft)] transition-all flex items-center justify-center gap-3"
-              >
-                <FileText className="w-4 h-4" />
-                Create Invoice
               </button>
 
               <button

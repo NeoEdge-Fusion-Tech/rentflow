@@ -66,13 +66,16 @@ def create_invoice_on_booking_creation(sender, instance, created, **kwargs):
         invoice = Invoice.objects.filter(booking=instance).first()
         if invoice:
             updated_fields = []
-            if invoice.status in INVOICE_SYNCABLE_STATUSES and (
+            # The booking and its invoice share one discount. Unlike line
+            # items it follows the booking even after part payment (a discount
+            # agreed later is normal); only a cancelled invoice is left alone.
+            if invoice.status != "cancelled" and (
                 invoice.discount_amount != (instance.discount_amount or 0)
                 or invoice.discount_percentage != (instance.discount_percentage or 0)
             ):
                 invoice.discount_amount = instance.discount_amount or 0
                 invoice.discount_percentage = instance.discount_percentage or 0
-                updated_fields += ["discount_amount", "discount_percentage"]
+                updated_fields += ["discount_amount", "discount_percentage", "status"]
                 updated_fields += _apply_invoice_totals(invoice)
 
             # Sync payment status to invoice
@@ -91,7 +94,7 @@ def create_invoice_on_booking_creation(sender, instance, created, **kwargs):
                 updated_fields += ["amount_paid", "status"]
 
             if updated_fields:
-                invoice.save(update_fields=updated_fields)
+                invoice.save(update_fields=list(dict.fromkeys(updated_fields)))
 
 
 @receiver(post_save, sender=Payment)

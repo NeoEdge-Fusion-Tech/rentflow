@@ -412,3 +412,59 @@ class BookingInvoiceSyncTest(TestCase):
         self.assertEqual(Decimal(res.data["amount_paid"]), Decimal("12500"))
         self.booking.refresh_from_db()
         self.assertEqual(self.booking.amount_paid, Decimal("12500"))
+
+    # --- shared discount ---------------------------------------------------
+
+    def test_booking_discount_after_part_payment_reaches_invoice(self):
+        self._pay("5000")
+        res = self.api.patch(
+            f"/api/inventory/bookings/{self.booking.pk}/",
+            {"discount_amount": "2500"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(Decimal(res.data["total_amount"]), Decimal("10000"))
+        self.invoice.refresh_from_db()
+        self.assertEqual(self.invoice.discount_amount, Decimal("2500"))
+        self.assertEqual(self.invoice.subtotal, Decimal("12500"))
+        self.assertEqual(self.invoice.total_amount, Decimal("10000"))
+        self.assertEqual(self.invoice.status, "partially_paid")
+
+    def test_discount_that_covers_balance_marks_both_paid(self):
+        self._pay("10000")
+        self.api.patch(
+            f"/api/inventory/bookings/{self.booking.pk}/",
+            {"discount_amount": "2500"},
+            format="json",
+        )
+        self.invoice.refresh_from_db()
+        self.booking.refresh_from_db()
+        self.assertEqual(self.invoice.status, "paid")
+        self.assertEqual(self.booking.payment_status, "paid")
+
+    def test_invoice_discount_updates_booking(self):
+        res = self.api.patch(
+            f"/api/payment/invoices/{self.invoice.pk}/",
+            {"discount_percentage": "20"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(Decimal(res.data["total_amount"]), Decimal("10000"))
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.discount_percentage, Decimal("20"))
+        self.assertEqual(self.booking.total_amount, Decimal("10000"))
+
+    def test_booking_invoice_line_items_cannot_be_repriced(self):
+        res = self.api.patch(
+            f"/api/payment/invoices/{self.invoice.pk}/",
+            {
+                "line_items": [
+                    {"name": "Camera", "quantity": 1, "unit_price": "1"},
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.invoice.refresh_from_db()
+        self.assertEqual(self.invoice.line_items.count(), 2)
+        self.assertEqual(self.invoice.total_amount, Decimal("12500"))

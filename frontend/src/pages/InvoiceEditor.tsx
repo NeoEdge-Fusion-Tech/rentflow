@@ -393,6 +393,9 @@ export function InvoiceEditor() {
       acc + (Number(li.quantity) || 0) * (Number(li.unit_price) || 0),
     0,
   );
+  // A saved booking invoice takes its items and prices from the booking (the
+  // server ignores line-item edits); only the shared discount can change.
+  const itemsLocked = isEditMode && !!formData.booking;
   const discountValue =
     Number(formData.discount_percentage) > 0
       ? subtotal * (formData.discount_percentage / 100)
@@ -951,25 +954,33 @@ export function InvoiceEditor() {
               <h3 className="font-bold text-[var(--text-main)] text-sm uppercase tracking-wider">
                 Line Items
               </h3>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={addLineItem}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-black bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl hover:bg-[var(--border-soft)] transition-colors shadow-sm"
-                >
-                  <Plus className="w-3 h-3" /> CUSTOM ITEM
-                </button>
-                <button
-                  onClick={() => setIsProductModalOpen(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-black text-white rounded-xl hover:opacity-90 transition-opacity shadow-sm"
-                  style={{
-                    backgroundColor:
-                      org?.primary_color ||
-                      "var(--color-brand-primary, #7c3aed)",
-                  }}
-                >
-                  <Search className="w-3 h-3" /> SELECT PRODUCTS
-                </button>
-              </div>
+              {itemsLocked ? (
+                <p className="text-xs font-medium text-[var(--text-muted)] sm:text-right max-w-sm">
+                  Items and prices come from booking #{String(formData.booking)}
+                  . To change what the client pays, use the discount below. It
+                  applies to the booking too.
+                </p>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={addLineItem}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-black bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl hover:bg-[var(--border-soft)] transition-colors shadow-sm"
+                  >
+                    <Plus className="w-3 h-3" /> CUSTOM ITEM
+                  </button>
+                  <button
+                    onClick={() => setIsProductModalOpen(true)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-black text-white rounded-xl hover:opacity-90 transition-opacity shadow-sm"
+                    style={{
+                      backgroundColor:
+                        org?.primary_color ||
+                        "var(--color-brand-primary, #7c3aed)",
+                    }}
+                  >
+                    <Search className="w-3 h-3" /> SELECT PRODUCTS
+                  </button>
+                </div>
+              )}
             </div>
             <div className="space-y-3">
               {lineItems.map((item, i) => (
@@ -986,7 +997,8 @@ export function InvoiceEditor() {
                         type="text"
                         placeholder="Item Name (Search Products...)"
                         value={item.name}
-                        onFocus={() => setActiveDropdown(i)}
+                        readOnly={itemsLocked}
+                        onFocus={() => !itemsLocked && setActiveDropdown(i)}
                         onBlur={() =>
                           setTimeout(() => setActiveDropdown(null), 300)
                         }
@@ -1102,6 +1114,7 @@ export function InvoiceEditor() {
                         step="any"
                         placeholder="Qty"
                         value={item.quantity === 0 ? "" : item.quantity}
+                        readOnly={itemsLocked}
                         onChange={(e) =>
                           updateLineItem(i, "quantity", e.target.value)
                         }
@@ -1121,6 +1134,12 @@ export function InvoiceEditor() {
                           step="any"
                           placeholder="Price"
                           value={item.unit_price === 0 ? "" : item.unit_price}
+                          readOnly={itemsLocked}
+                          title={
+                            itemsLocked
+                              ? "Set by the booking. Use a discount to change the amount."
+                              : undefined
+                          }
                           onChange={(e) =>
                             updateLineItem(i, "unit_price", e.target.value)
                           }
@@ -1141,19 +1160,22 @@ export function InvoiceEditor() {
                           )}
                         </span>
                       </div>
-                      <button
-                        onClick={() => removeLineItem(i)}
-                        className="p-2 -m-1 text-[var(--text-muted)] hover:text-rose-500 transition-colors"
-                        aria-label="Remove item"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {!itemsLocked && (
+                        <button
+                          onClick={() => removeLineItem(i)}
+                          className="p-2 -m-1 text-[var(--text-muted)] hover:text-rose-500 transition-colors"
+                          aria-label="Remove item"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div className="w-full">
                     <textarea
                       placeholder="Add description..."
                       value={item.description || ""}
+                      readOnly={itemsLocked}
                       onChange={(e) =>
                         updateLineItem(i, "description", e.target.value)
                       }

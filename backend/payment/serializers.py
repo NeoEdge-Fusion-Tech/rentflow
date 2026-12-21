@@ -306,6 +306,12 @@ class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         line_items_data = validated_data.pop("line_items", None)
+        if instance.booking_id:
+            # A booking's invoice takes its items and prices from the booking
+            # (kept in step by the booking-item signals). Price changes are
+            # made with a discount instead, which is shared with the booking.
+            line_items_data = None
+            validated_data.pop("booking", None)
 
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
@@ -339,7 +345,32 @@ class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             self._apply_totals(instance, instance.line_items.all())
 
         instance.save()
+        if instance.booking_id:
+            self._sync_discount_to_booking(instance)
         return instance
+
+    @staticmethod
+    def _sync_discount_to_booking(invoice):
+        """A discount given on a booking's invoice is the booking's discount."""
+        from inventory.booking_totals import recalculate_booking_total
+
+        booking = invoice.booking
+        if (
+            booking.discount_amount == invoice.discount_amount
+            and booking.discount_percentage == invoice.discount_percentage
+        ):
+            return
+        booking.discount_amount = invoice.discount_amount
+        booking.discount_percentage = invoice.discount_percentage
+        recalculate_booking_total(booking)
+        booking.save(
+            update_fields=[
+                "discount_amount",
+                "discount_percentage",
+                "total_amount",
+                "payment_status",
+            ]
+        )
 
 
 class QuotationLineItemSerializer(serializers.ModelSerializer):
@@ -487,6 +518,12 @@ class QuotationSerializer(TenantSerializerMixin, serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         line_items_data = validated_data.pop("line_items", None)
+        if instance.booking_id:
+            # A booking's invoice takes its items and prices from the booking
+            # (kept in step by the booking-item signals). Price changes are
+            # made with a discount instead, which is shared with the booking.
+            line_items_data = None
+            validated_data.pop("booking", None)
 
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
