@@ -174,9 +174,9 @@ class ProductViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
             qs = qs.filter(available_for_rental=False)
         elif tag and tag.isdigit():
             qs = qs.filter(marketplace_tags__id=int(tag)).distinct()
-        return qs.prefetch_related("marketplace_tags", "units__accessories").order_by(
-            "-created_at"
-        )
+        return qs.prefetch_related(
+            "marketplace_tags", "units__accessories", "linked_accessories__accessory"
+        ).order_by("-created_at")
 
     def perform_create(self, serializer):
         user = self.request.user

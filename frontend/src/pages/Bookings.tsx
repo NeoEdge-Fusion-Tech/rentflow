@@ -475,12 +475,16 @@ export function Bookings() {
   const openManageBooking = (booking: any) => {
     setSelectedBooking(booking);
     setIsManagingBooking(true);
-    const initialItems = booking.items.map((item: any) => ({
-      ...item,
-      selected_unit_ids: item.units.map(
-        (u: any) => u.product_unit_id || u.product_unit,
-      ),
-    }));
+    // Accessory lines follow their parent line on the server; they are not
+    // edited directly.
+    const initialItems = booking.items
+      .filter((item: any) => !item.parent_item)
+      .map((item: any) => ({
+        ...item,
+        selected_unit_ids: item.units.map(
+          (u: any) => u.product_unit_id || u.product_unit,
+        ),
+      }));
     setEditFormData({
       pickup_date: formatDateForInput(booking.pickup_date),
       return_date: formatDateForInput(booking.return_date),
@@ -492,7 +496,7 @@ export function Bookings() {
       items: initialItems,
     });
     // Fetch available units for each product
-    booking.items.forEach((item: any) => {
+    initialItems.forEach((item: any) => {
       fetchAvailableUnitsForManage(
         item.product,
         booking.booking_id,
@@ -2333,6 +2337,11 @@ export function Bookings() {
                               <p className="font-bold text-base text-black">
                                 {item.product_name}
                               </p>
+                              {item.accessory_for && (
+                                <p className="text-xs text-gray-500 font-medium">
+                                  Goes with {item.accessory_for}
+                                </p>
+                              )}
                               {item.units && item.units.length > 0 && (
                                 <div className="mt-2.5 flex flex-wrap gap-2">
                                   {item.units.map((u: any) => (
@@ -3235,6 +3244,11 @@ export function Bookings() {
                                         {item.quantity_booked} Units
                                       </span>
                                     )}
+                                    {item.accessory_for && (
+                                      <span className="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider bg-brand-primary/10 text-brand-primary">
+                                        Goes with {item.accessory_for}
+                                      </span>
+                                    )}
                                     {isManagingBooking &&
                                       item.available_qty !== undefined && (
                                         <div className="flex items-center gap-1.5 ml-1">
@@ -3310,16 +3324,26 @@ export function Bookings() {
                                   </div>
                                 ) : (
                                   <span className="text-sm font-black text-[var(--text-main)] block">
-                                    <RevenueDisplay
-                                      amount={`${currencySymbol}${formatCurrency(
-                                        item.unit_price,
-                                      )}`}
-                                    />
+                                    {item.accessory_for &&
+                                    !parseFloat(item.unit_price) ? (
+                                      "Included"
+                                    ) : (
+                                      <RevenueDisplay
+                                        amount={`${currencySymbol}${formatCurrency(
+                                          item.unit_price,
+                                        )}`}
+                                      />
+                                    )}
                                   </span>
                                 )}
-                                <span className="text-[10px] text-[var(--text-muted)] font-bold uppercase tracking-widest block">
-                                  Per unit
-                                </span>
+                                {!(
+                                  item.accessory_for &&
+                                  !parseFloat(item.unit_price)
+                                ) && (
+                                  <span className="text-[10px] text-[var(--text-muted)] font-bold uppercase tracking-widest block">
+                                    Per unit
+                                  </span>
+                                )}
                               </div>
                             </div>
 

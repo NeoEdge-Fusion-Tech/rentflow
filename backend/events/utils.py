@@ -52,6 +52,8 @@ def compute_period_totals(organization, start, end):
         organization=organization,
         effective_date__gte=start_date,
         effective_date__lt=end_date,
+    ).exclude(
+        claim_status="rejected"
     ).aggregate(
         total=Sum("amount")
     )[
@@ -79,6 +81,7 @@ def compute_period_totals(organization, start, end):
 
     expenses_by_event = dict(
         ExpenseLineItem.objects.filter(event__in=events_in_period)
+        .exclude(claim_status="rejected")
         .values("event_id")
         .annotate(total=Sum("amount"))
         .values_list("event_id", "total")

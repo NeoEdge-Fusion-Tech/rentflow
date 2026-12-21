@@ -114,14 +114,18 @@ def money_totals(org, p):
         ZERO,
     )
     project_exp = general_exp = ZERO
-    for amount, d, created in ExpenseLineItem.objects.filter(
-        organization=org
-    ).values_list("amount", "date", "created_at"):
+    for amount, d, created in (
+        ExpenseLineItem.objects.filter(organization=org)
+        .exclude(claim_status="rejected")
+        .values_list("amount", "date", "created_at")
+    ):
         if p.has(d or p.local(created)):
             project_exp += amount or ZERO
-    for amount, d, created in GeneralExpense.objects.filter(
-        organization=org
-    ).values_list("amount", "date", "created_at"):
+    for amount, d, created in (
+        GeneralExpense.objects.filter(organization=org)
+        .exclude(claim_status="rejected")
+        .values_list("amount", "date", "created_at")
+    ):
         if p.has(d or p.local(created)):
             general_exp += amount or ZERO
     expenses = project_exp + general_exp
@@ -243,7 +247,10 @@ class AnalyticsOverviewView(APIView):
             rev = sum(
                 (i.total_amount for i in ev.invoices.all() if i.status in BILLED), ZERO
             )
-            exp = sum((e.amount for e in ev.expenses.all()), ZERO)
+            exp = sum(
+                (e.amount for e in ev.expenses.all() if e.claim_status != "rejected"),
+                ZERO,
+            )
             projects.append(
                 {
                     "id": ev.pk,
@@ -359,14 +366,18 @@ class AnalyticsOverviewView(APIView):
             if event_id:
                 v["projects"].add(event_id)
 
-        for e in ExpenseLineItem.objects.filter(
-            organization=org, vendor__isnull=False
-        ).select_related("vendor"):
+        for e in (
+            ExpenseLineItem.objects.filter(organization=org, vendor__isnull=False)
+            .exclude(claim_status="rejected")
+            .select_related("vendor")
+        ):
             if p.has(e.date or p.local(e.created_at)):
                 add_vendor(e.vendor, e.amount, e.event_id)
-        for e in GeneralExpense.objects.filter(
-            organization=org, vendor__isnull=False
-        ).select_related("vendor"):
+        for e in (
+            GeneralExpense.objects.filter(organization=org, vendor__isnull=False)
+            .exclude(claim_status="rejected")
+            .select_related("vendor")
+        ):
             if p.has(e.date or p.local(e.created_at)):
                 add_vendor(e.vendor, e.amount)
         reviews = defaultdict(list)

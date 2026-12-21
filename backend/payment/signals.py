@@ -207,12 +207,30 @@ def sync_booking_items_to_invoice(booking):
     invoice.line_items.all().delete()
 
     position = 0
-    for item in (
-        booking.items.select_related("product")
+    items = (
+        booking.items.select_related("product", "parent_item__product")
         .prefetch_related("units__product_unit")
         .all()
-    ):
+    )
+    # Each accessory line right after the item it goes with.
+    items = sorted(
+        items,
+        key=lambda i: (
+            i.parent_item_id or i.booking_item_id,
+            i.parent_item_id is not None,
+            i.booking_item_id,
+        ),
+    )
+    for item in items:
         booked_units = list(item.units.all())
+        # A product that goes out with another one says so on the invoice.
+        accessory_note = ""
+        if item.parent_item_id:
+            accessory_note = (
+                f"Included with {item.parent_item.product.name}"
+                if not item.unit_price
+                else f"Goes with {item.parent_item.product.name}"
+            )
         if booked_units:
             for biu in booked_units:
                 unit = biu.product_unit
@@ -220,7 +238,10 @@ def sync_booking_items_to_invoice(booking):
                 InvoiceLineItem.objects.create(
                     invoice=invoice,
                     name=_unit_line_item_name(item.product, unit),
-                    description=unit.description or item.product.description or "",
+                    description=accessory_note
+                    or unit.description
+                    or item.product.description
+                    or "",
                     quantity=qty,
                     unit_price=item.unit_price,
                     total=item.unit_price * qty,
@@ -231,7 +252,7 @@ def sync_booking_items_to_invoice(booking):
             InvoiceLineItem.objects.create(
                 invoice=invoice,
                 name=item.product.name,
-                description=item.product.description or "",
+                description=accessory_note or item.product.description or "",
                 quantity=item.quantity_booked,
                 unit_price=item.unit_price,
                 total=item.total_price,

@@ -43,7 +43,8 @@ import { ActionMenu } from "../components/ActionMenu";
 import { CurrencyBadge } from "../components/CurrencyBadge";
 import { AttachmentsModal } from "../components/AttachmentsPanel";
 import { UnitAccessoriesEditor } from "../components/UnitAccessoriesEditor";
-import type { UnitAccessory } from "../types";
+import { LinkedAccessoriesEditor } from "../components/LinkedAccessoriesEditor";
+import type { LinkedAccessory, UnitAccessory } from "../types";
 
 const generateNextSerialNumber = (products: any[], draftUnits: any[]) => {
   let maxNum = 0;
@@ -158,6 +159,9 @@ export function Inventory() {
   // is true while they're just the category's defaults, so changing the
   // category can swap them without clobbering a manual choice.
   const [productTags, setProductTags] = useState<number[]>([]);
+  const [linkedAccessories, setLinkedAccessories] = useState<LinkedAccessory[]>(
+    [],
+  );
   const [productTagsAuto, setProductTagsAuto] = useState(true);
   const [editCategoryId, setEditCategoryId] = useState<number | null>(null);
   const [showDrillDown, setShowDrillDown] = useState(false);
@@ -362,6 +366,7 @@ export function Inventory() {
         .filter((i: number) => i > 0),
     );
     setProductTags(product.marketplace_tags || []);
+    setLinkedAccessories(product.linked_accessories || []);
     setProductTagsAuto(false);
     setNewProduct({
       name: product.name,
@@ -427,6 +432,7 @@ export function Inventory() {
     setEditingProductId(null);
     setProductTags([]);
     setProductTagsAuto(true);
+    setLinkedAccessories([]);
     setNewProduct({
       name: "",
       category_id: "",
@@ -639,6 +645,11 @@ export function Inventory() {
         is_active: newProduct.is_active,
         available_for_rental: newProduct.available_for_rental,
         marketplace_tags: productTags,
+        linked_accessories: linkedAccessories.map((l) => ({
+          accessory: l.accessory,
+          quantity: Math.max(1, Number(l.quantity) || 1),
+          is_charged: !!l.is_charged,
+        })),
         units: units.map((u) => ({
           ...((u as any).product_unit_id
             ? { product_unit_id: (u as any).product_unit_id }
@@ -745,6 +756,7 @@ export function Inventory() {
       setEditingProductId(null);
       setProductTags([]);
       setProductTagsAuto(true);
+      setLinkedAccessories([]);
       setNewProduct({
         name: "",
         category_id: "",
@@ -2183,6 +2195,12 @@ export function Inventory() {
                   />
                 </div>
               </div>
+
+              <LinkedAccessoriesEditor
+                productId={editingProductId}
+                value={linkedAccessories}
+                onChange={setLinkedAccessories}
+              />
 
               <div className="mt-6 pt-4 border-t border-[var(--border-subtle)]">
                 <div className="flex items-center gap-2 mb-3">

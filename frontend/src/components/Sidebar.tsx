@@ -11,6 +11,8 @@ import {
   Menu,
   X,
   Coins,
+  HandCoins,
+  Wallet,
   Tags,
   FileText,
   FileSpreadsheet,
@@ -58,6 +60,8 @@ const navItems = [
   { icon: FileSpreadsheet, label: "Quotations", path: "/quotations" },
   { icon: Briefcase, label: "Projects", path: "/events" },
   { icon: Coins, label: "General Expenses", path: "/general-expenses" },
+  { icon: HandCoins, label: "Payables", path: "/payables" },
+  { icon: Wallet, label: "Owed to me", path: "/owed-to-me" },
   { icon: MessageSquare, label: "Feedback Forms", path: "/feedback-forms" },
   { icon: ListChecks, label: "Task Checklist", path: "/task-checklist" },
   { icon: CreditCard, label: "Payments", path: "/payments" },
@@ -244,6 +248,13 @@ export function Sidebar({
                   (item.label === "Analytics" || item.label === "Reports") &&
                   currentUser?.role !== "admin" &&
                   !hasPermission("reports", "read")
+                ) {
+                  return false;
+                }
+                if (
+                  item.label === "Payables" &&
+                  currentUser?.role !== "admin" &&
+                  !hasPermission("payments", "read")
                 ) {
                   return false;
                 }

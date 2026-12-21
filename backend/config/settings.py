@@ -52,6 +52,7 @@ INSTALLED_APPS = [
     "analytics",
     "attachments",
     "reports",
+    "payables",
     "django_filters",
     "cloudinary_storage",
     "cloudinary",

@@ -35,6 +35,12 @@ import { FeedbackQrSheet } from "../components/FeedbackQrSheet";
 import { ProjectFeedbackPanel } from "../components/ProjectFeedbackPanel";
 import { ProjectVendorReviews } from "../components/VendorReviews";
 import { RevenueDisplay } from "../components/RevenueDisplay";
+import {
+  FundingBadge,
+  FundingPicker,
+  apiError,
+} from "../components/payables/FundingPicker";
+import type { FundingSource } from "../types";
 import { InvoiceMultiSelect } from "../components/InvoiceMultiSelect";
 
 export function EventDetail() {
@@ -73,6 +79,8 @@ export function EventDetail() {
     amount: 0 as number | string,
     description: "",
     date: "",
+    funding_source: "company" as FundingSource,
+    creditor: null as number | null,
   });
 
   // Feedback
@@ -199,6 +207,8 @@ export function EventDetail() {
       amount: 0 as number | string,
       description: "",
       date: "",
+      funding_source: "company",
+      creditor: null,
     });
     setIsAddExpenseOpen(true);
   };
@@ -234,6 +244,8 @@ export function EventDetail() {
       amount: parseFloat(expense.amount) || 0,
       description: expense.description || "",
       date: expense.date || "",
+      funding_source: expense.funding_source || "company",
+      creditor: expense.creditor ?? null,
     });
     setIsAddExpenseOpen(true);
   };
@@ -255,11 +267,17 @@ export function EventDetail() {
         amount: expenseForm.amount,
         description: expenseForm.description,
         date: expenseForm.date || null,
+        funding_source: expenseForm.funding_source,
+        creditor: expenseForm.creditor,
       };
-      if (editingExpense) {
-        await ExpenseService.update(editingExpense.expense_id, payload);
-      } else {
-        await ExpenseService.create(payload);
+      const saved = editingExpense
+        ? (await ExpenseService.update(editingExpense.expense_id, payload)).data
+        : (await ExpenseService.create(payload)).data;
+      if (saved?.claim_status === "pending") {
+        showNotification(
+          "Saved. An admin needs to approve this claim before it counts as owed.",
+          "info",
+        );
       }
       setIsAddExpenseOpen(false);
       setEditingExpense(null);
@@ -271,12 +289,7 @@ export function EventDetail() {
       fetchEvent();
     } catch (err: any) {
       console.error("Failed to save expense", err);
-      showNotification(
-        err.response?.data?.vendor?.[0] ||
-          err.response?.data?.name?.[0] ||
-          "Failed to save expense",
-        "error",
-      );
+      showNotification(apiError(err, "Failed to save expense"), "error");
     } finally {
       setIsExpenseSaving(false);
     }
@@ -296,7 +309,7 @@ export function EventDetail() {
           fetchEvent();
         } catch (err) {
           console.error("Failed to delete expense", err);
-          showNotification("Failed to delete expense", "error");
+          showNotification(apiError(err, "Failed to delete expense"), "error");
         }
       },
     });
@@ -668,6 +681,12 @@ export function EventDetail() {
                               ? exp.vendor_details?.business_name || exp.name
                               : exp.name}
                           </span>
+                          <div className="mt-0.5">
+                            <FundingBadge
+                              expense={exp}
+                              currencySymbol={defaultCurrencySymbol}
+                            />
+                          </div>
                           {exp.expense_type === "vendor" &&
                             (() => {
                               const bPct =
@@ -768,6 +787,10 @@ export function EventDetail() {
                           ? exp.vendor_details?.business_name || exp.name
                           : exp.name}
                       </p>
+                      <FundingBadge
+                        expense={exp}
+                        currencySymbol={defaultCurrencySymbol}
+                      />
                       <span
                         className={cn(
                           "inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase",
@@ -1169,6 +1192,26 @@ export function EventDetail() {
                     );
                   })()}
 
+                <FundingPicker
+                  value={{
+                    funding_source: expenseForm.funding_source,
+                    creditor: expenseForm.creditor,
+                  }}
+                  onChange={(f) => setExpenseForm({ ...expenseForm, ...f })}
+                  vendorId={
+                    expenseForm.expense_type === "vendor" && expenseForm.vendor
+                      ? parseInt(String(expenseForm.vendor))
+                      : null
+                  }
+                  vendorName={
+                    vendors.find(
+                      (v: any) =>
+                        String(v.vendor_id) === String(expenseForm.vendor),
+                    )?.business_name
+                  }
+                  locked={Number(editingExpense?.amount_repaid) > 0}
+                />
+
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-[var(--text-muted)]">
                     Description
@@ -1219,7 +1262,15 @@ export function EventDetail() {
                     !String(expenseForm.amount ?? "").trim() ||
                     (expenseForm.expense_type === "vendor"
                       ? !String(expenseForm.vendor ?? "").trim()
-                      : !expenseForm.name?.trim())
+                      : !expenseForm.name?.trim()) ||
+                    (expenseForm.funding_source === "paid_by_other" &&
+                      !expenseForm.creditor) ||
+                    (expenseForm.funding_source === "on_credit" &&
+                      !expenseForm.creditor &&
+                      !(
+                        expenseForm.expense_type === "vendor" &&
+                        expenseForm.vendor
+                      ))
                   }
                   className="px-6 py-2.5 bg-brand-primary text-white font-bold rounded-xl hover:bg-brand-secondary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >

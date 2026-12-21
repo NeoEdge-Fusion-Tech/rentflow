@@ -809,6 +809,7 @@ class SuperAdminOrganizationViewSet(viewsets.ModelViewSet):
 
         expenses_subquery = (
             ExpenseLineItem.objects.filter(organization=OuterRef("pk"))
+            .exclude(claim_status="rejected")
             .values("organization")
             .annotate(total=Sum("amount"))
             .values("total")

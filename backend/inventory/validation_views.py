@@ -229,6 +229,7 @@ class ValidationBookingDetailView(APIView):
         booking = get_object_or_404(
             _base_queryset(user).prefetch_related(
                 "items__product",
+                "items__parent_item__product",
                 Prefetch(
                     "items__units",
                     queryset=BookingItemUnit.objects.select_related(
@@ -244,7 +245,16 @@ class ValidationBookingDetailView(APIView):
         can_go_out = booking.status in CHECK_OUT_STATUSES
 
         items = []
-        for item in booking.items.all():
+        # Each accessory right after the item it goes out with.
+        ordered_items = sorted(
+            booking.items.all(),
+            key=lambda i: (
+                i.parent_item_id or i.booking_item_id,
+                i.parent_item_id is not None,
+                i.booking_item_id,
+            ),
+        )
+        for item in ordered_items:
             units = []
             for bu in item.units.all():
                 pu = bu.product_unit
@@ -322,6 +332,10 @@ class ValidationBookingDetailView(APIView):
                     "booking_item_id": item.booking_item_id,
                     "product_id": item.product_id,
                     "product_name": item.product.name if item.product else "",
+                    # Set when this item goes out with another booked item.
+                    "accessory_for": (
+                        item.parent_item.product.name if item.parent_item_id else None
+                    ),
                     "quantity": item.quantity_booked,
                     "units": units,
                     "available_units": available_units,

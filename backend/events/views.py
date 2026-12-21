@@ -156,6 +156,19 @@ class EventViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         DateRangeOrderingFilter,
     ]
     filterset_fields = ["status"]
+
+    def perform_destroy(self, instance):
+        from payables.models import RepaymentAllocation
+        from rest_framework.exceptions import ValidationError
+
+        if RepaymentAllocation.objects.filter(event_expense__event=instance).exists():
+            raise ValidationError(
+                {
+                    "error": "Some of this project's expenses have been repaid, so it can't be deleted. Remove those repayments first."
+                }
+            )
+        instance.delete()
+
     # Search by name/description, linked invoice or its client, or vendor.
     search_fields = [
         "name",
@@ -188,7 +201,27 @@ class ExpenseLineItemViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     serializer_class = ExpenseLineItemSerializer
     pagination_class = StandardResultsSetPagination
     filter_backends = [django_filters.DjangoFilterBackend]
-    filterset_fields = ["event", "expense_type"]
+    filterset_fields = [
+        "event",
+        "expense_type",
+        "funding_source",
+        "claim_status",
+        "creditor",
+    ]
+
+    def perform_destroy(self, instance):
+        from payables.services import repaid_for
+        from rest_framework.exceptions import ValidationError
+
+        # Repayments point at this expense; removing it would erase what the
+        # company has already paid back.
+        if instance.is_debt and repaid_for(instance) > 0:
+            raise ValidationError(
+                {
+                    "error": "Part of this expense has been repaid, so it can't be deleted. Remove the repayment first."
+                }
+            )
+        instance.delete()
 
     def perform_create(self, serializer):
         user = self.request.user

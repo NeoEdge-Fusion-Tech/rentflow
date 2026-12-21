@@ -1,12 +1,15 @@
 from rest_framework import serializers
 from django.db.models import Sum
 from users.mixins import TenantSerializerMixin
+from payables.serializers import FUNDING_FIELDS, FundingFieldsMixin
 from users.serializers import VendorSerializer, ClientSerializer
 from feedback.models import FeedbackForm, ProjectFeedback
 from .models import Event, ExpenseLineItem, ChecklistTask, VendorReview
 
 
-class ExpenseLineItemSerializer(TenantSerializerMixin, serializers.ModelSerializer):
+class ExpenseLineItemSerializer(
+    TenantSerializerMixin, FundingFieldsMixin, serializers.ModelSerializer
+):
     vendor_details = VendorSerializer(source="vendor", read_only=True)
     before_event_amount = serializers.DecimalField(
         max_digits=20, decimal_places=2, read_only=True
@@ -35,6 +38,7 @@ class ExpenseLineItemSerializer(TenantSerializerMixin, serializers.ModelSerializ
             "date",
             "created_at",
             "updated_at",
+            *FUNDING_FIELDS,
         ]
         read_only_fields = [
             "created_at",
@@ -60,7 +64,7 @@ class ExpenseLineItemSerializer(TenantSerializerMixin, serializers.ModelSerializ
             raise serializers.ValidationError(
                 {"name": "An item name is required for item-type expenses."}
             )
-        return data
+        return self.validate_funding(data)
 
 
 class EventSerializer(TenantSerializerMixin, serializers.ModelSerializer):
@@ -118,7 +122,13 @@ class EventSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         return sum(inv.total_amount for inv in obj.invoices.all())
 
     def get_total_expenses(self, obj):
-        return obj.expenses.aggregate(total=Sum("amount"))["total"] or 0
+        # A rejected claim isn't a company cost.
+        return (
+            obj.expenses.exclude(claim_status="rejected").aggregate(
+                total=Sum("amount")
+            )["total"]
+            or 0
+        )
 
     def get_profit(self, obj):
         revenue = self.get_revenue(obj)

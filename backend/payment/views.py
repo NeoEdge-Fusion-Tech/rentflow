@@ -1143,7 +1143,24 @@ class GeneralExpenseViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     filterset_fields = {
         "expense_type": ["exact"],
         "date": ["exact", "gte", "lte"],
+        "funding_source": ["exact"],
+        "claim_status": ["exact"],
+        "creditor": ["exact"],
     }
+
+    def perform_destroy(self, instance):
+        from payables.services import repaid_for
+        from rest_framework.exceptions import ValidationError
+
+        # Repayments point at this expense; removing it would erase what the
+        # company has already paid back.
+        if instance.is_debt and repaid_for(instance) > 0:
+            raise ValidationError(
+                {
+                    "error": "Part of this expense has been repaid, so it can't be deleted. Remove the repayment first."
+                }
+            )
+        instance.delete()
 
     def perform_create(self, serializer):
         user = self.request.user

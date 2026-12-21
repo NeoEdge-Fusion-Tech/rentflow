@@ -210,7 +210,9 @@ export type AttachmentTarget =
   | "product_unit"
   | "expense"
   | "general_expense"
-  | "payment";
+  | "payment"
+  | "repayment"
+  | "money_received";
 
 export const AttachmentService = {
   list: (target: AttachmentTarget, objectId: number) =>
@@ -584,6 +586,56 @@ export const ExpenseService = {
     source_event?: number | string;
     source_expense?: number | string;
   }) => api.post("/events/expenses/duplicate/", data),
+};
+
+/** What the company owes: creditors, claims and repayments. */
+export const PayablesService = {
+  members: () => api.request({ method: "get", url: "/payables/members/" }),
+  creditorChoices: (params?: { kind?: string }) =>
+    api.request({ method: "get", url: "/payables/creditors/choices/", params }),
+  /** Returns the existing record for a member or vendor. */
+  ensureCreditor: (data: {
+    user?: number;
+    vendor?: number;
+    name?: string;
+    phone?: string;
+    email?: string;
+  }) => api.post("/payables/creditors/choices/", data),
+  creditors: (params?: { owing?: boolean }) =>
+    api.request({ method: "get", url: "/payables/creditors/", params }),
+  creditor: (id: number | string) =>
+    api.request({ method: "get", url: `/payables/creditors/${id}/` }),
+  updateCreditor: (id: number | string, data: any) =>
+    api.patch(`/payables/creditors/${id}/`, data),
+  summary: () => api.request({ method: "get", url: "/payables/summary/" }),
+  claims: (status = "pending") =>
+    api.request({
+      method: "get",
+      url: "/payables/claims/",
+      params: { status },
+    }),
+  reviewClaim: (
+    kind: "general" | "event",
+    id: number,
+    decision: "approve" | "reject",
+    note?: string,
+  ) => api.post(`/payables/claims/${kind}/${id}/${decision}/`, { note }),
+  previewRepayment: (creditor: number, amount: string | number) =>
+    api.request({
+      method: "get",
+      url: "/payables/repayments/preview/",
+      params: { creditor, amount },
+    }),
+  recordRepayment: (data: any) => api.post("/payables/repayments/", data),
+  deleteRepayment: (id: number) => api.delete(`/payables/repayments/${id}/`),
+  /** Money someone lent or advanced the company, owed back until repaid. */
+  moneyReceived: (params?: { creditor?: number; status?: string }) =>
+    api.request({ method: "get", url: "/payables/received/", params }),
+  recordMoneyReceived: (data: any) => api.post("/payables/received/", data),
+  updateMoneyReceived: (id: number, data: any) =>
+    api.patch(`/payables/received/${id}/`, data),
+  deleteMoneyReceived: (id: number) => api.delete(`/payables/received/${id}/`),
+  me: () => api.request({ method: "get", url: "/payables/me/" }),
 };
 
 export const GeneralExpenseService = {

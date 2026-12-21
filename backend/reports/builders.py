@@ -124,16 +124,16 @@ def build_financial_report(org, year):
 
     project_expenses = [
         e
-        for e in ExpenseLineItem.objects.filter(organization=org).select_related(
-            "event", "vendor"
-        )
+        for e in ExpenseLineItem.objects.filter(organization=org)
+        .exclude(claim_status="rejected")
+        .select_related("event", "vendor")
         if p.has(e.date or p.local(e.created_at))
     ]
     general_expenses = [
         e
-        for e in GeneralExpense.objects.filter(organization=org).select_related(
-            "vendor"
-        )
+        for e in GeneralExpense.objects.filter(organization=org)
+        .exclude(claim_status="rejected")
+        .select_related("vendor")
         if p.has(e.date or p.local(e.created_at))
     ]
     for e in project_expenses + general_expenses:
@@ -308,7 +308,10 @@ def build_financial_report(org, year):
         rev = sum(
             (i.total_amount for i in ev.invoices.all() if i.status in BILLED), ZERO
         )
-        exp = sum((e.amount for e in ev.expenses.all()), ZERO)
+        exp = sum(
+            (e.amount for e in ev.expenses.all() if e.claim_status != "rejected"),
+            ZERO,
+        )
         projects.append(
             {
                 "name": ev.name,

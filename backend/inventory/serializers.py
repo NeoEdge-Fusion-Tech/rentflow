@@ -9,12 +9,14 @@ from .models import (
     OrganizationBookingSettings,
     MarketplaceTag,
     UnitAccessory,
+    ProductAccessory,
     HandoverCheck,
     HandoverCheckLine,
 )
 
 from users.mixins import TenantSerializerMixin
 from .booking_rules import normalize_days
+from .booking_accessories import required_accessory_quantities, sync_accessory_items
 from .booking_totals import discounted_booking_total, recalculate_booking_total
 
 
@@ -280,9 +282,39 @@ class ProductUnitSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         return data
 
 
+class ProductAccessoryLinkSerializer(serializers.ModelSerializer):
+    """A stock product that goes out with this one (see ProductAccessory)."""
+
+    accessory = serializers.PrimaryKeyRelatedField(queryset=Product.objects.all())
+    accessory_name = serializers.ReadOnlyField(source="accessory.name")
+    quantity = serializers.IntegerField(min_value=1, default=1)
+
+    class Meta:
+        model = ProductAccessory
+        fields = ["accessory", "accessory_name", "quantity", "is_charged"]
+
+
+def sync_linked_accessories(product, links_data):
+    """Make the product's accessory products match `links_data`."""
+    existing = {link.accessory_id: link for link in product.linked_accessories.all()}
+    for index, data in enumerate(links_data):
+        accessory = data["accessory"]
+        link = existing.pop(accessory.pk, None) or ProductAccessory(
+            product=product, accessory=accessory
+        )
+        link.quantity = data.get("quantity", 1)
+        link.is_charged = data.get("is_charged", False)
+        link.sort_order = index
+        link.save()
+    for link in existing.values():
+        link.delete()
+
+
 class ProductSerializer(TenantSerializerMixin, serializers.ModelSerializer):
     category_name = serializers.CharField(source="category.name", read_only=True)
     units = ProductUnitSerializer(many=True, required=False)
+    # Omitted = leave as is.
+    linked_accessories = ProductAccessoryLinkSerializer(many=True, required=False)
     marketplace_tags = _active_tags_field()
     created_by_name = serializers.SerializerMethodField()
     updated_by_name = serializers.SerializerMethodField()
@@ -322,6 +354,7 @@ class ProductSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "available_for_rental",
             "marketplace_tags",
             "units",
+            "linked_accessories",
             "created_by_name",
             "updated_by_name",
             "created_at",
@@ -389,12 +422,43 @@ class ProductSerializer(TenantSerializerMixin, serializers.ModelSerializer):
                     "units": "At least one product unit is required when creating a product."
                 }
             )
+        self._check_linked_accessories(data.get("linked_accessories"))
         return data
+
+    def _check_linked_accessories(self, links):
+        if not links:
+            return
+        if self.instance is not None:
+            org_id = self.instance.organization_id
+        else:
+            request = self.context.get("request")
+            org_id = getattr(getattr(request, "user", None), "organization_id", None)
+        seen = set()
+        for link in links:
+            accessory = link["accessory"]
+            if accessory.organization_id != org_id:
+                raise serializers.ValidationError(
+                    {"linked_accessories": "Accessory product not found."}
+                )
+            if self.instance is not None and accessory.pk == self.instance.pk:
+                raise serializers.ValidationError(
+                    {"linked_accessories": "A product can't be its own accessory."}
+                )
+            if accessory.pk in seen:
+                raise serializers.ValidationError(
+                    {
+                        "linked_accessories": f"“{accessory.name}” is listed more than once."
+                    }
+                )
+            seen.add(accessory.pk)
 
     def create(self, validated_data):
         units_data = validated_data.pop("units", [])
         tags = validated_data.pop("marketplace_tags", None)
+        links = validated_data.pop("linked_accessories", None)
         product = Product.objects.create(**validated_data)
+        if links:
+            sync_linked_accessories(product, links)
         if tags is None:
             # Fall back to the category's default tags.
             tags = list(
@@ -415,6 +479,9 @@ class ProductSerializer(TenantSerializerMixin, serializers.ModelSerializer):
     def update(self, instance, validated_data):
         units_data = validated_data.pop("units", None)
         tags = validated_data.pop("marketplace_tags", None)
+        links = validated_data.pop("linked_accessories", None)
+        if links is not None:
+            sync_linked_accessories(instance, links)
         if tags is not None:
             # Keep any now-inactive tags the product already had; only the
             # active ones are selectable, so the client can't resend them.
@@ -553,11 +620,20 @@ class BookingItemSerializer(TenantSerializerMixin, serializers.ModelSerializer):
     units = BookingItemUnitSerializer(many=True, required=False)
 
     product_name = serializers.ReadOnlyField(source="product.name")
+    # Writable so an edit updates the existing line instead of deleting and
+    # recreating it (which would drop its accessory lines and their units).
+    booking_item_id = serializers.IntegerField(required=False)
+    # Set on lines the server added because another line's product needs
+    # them (ProductAccessory). Clients show these read-only.
+    parent_item = serializers.PrimaryKeyRelatedField(read_only=True)
+    accessory_for = serializers.ReadOnlyField(source="parent_item.product.name")
 
     class Meta:
         model = BookingItem
         fields = [
             "booking_item_id",
+            "parent_item",
+            "accessory_for",
             "product",
             "product_name",
             "quantity_booked",
@@ -729,15 +805,27 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         if pickup and return_date and pickup > return_date:
             raise serializers.ValidationError("Return date must be after pickup date.")
 
-        # Aggregate requested quantities by product from the payload
+        # Aggregate requested quantities by product from the payload.
+        # Accessory lines a client echoes back are managed by the server, so
+        # they are dropped here and counted from the product links instead.
+        items_payload = self._without_accessory_lines(data.get("items", []))
+        if "items" in data:
+            data["items"] = items_payload
         product_quantities = {}
-        items_payload = data.get("items", [])
         for item in items_payload:
             product = item.get("product")
             qty = item.get("quantity_booked", 0)
             if product:
                 p_id = product.product_id
                 product_quantities[p_id] = product_quantities.get(p_id, 0) + qty
+        if "items" in data:
+            accessory_needs = required_accessory_quantities(
+                [(i.get("product"), i.get("quantity_booked", 0)) for i in items_payload]
+            )
+        else:
+            accessory_needs = {}
+        for p_id, qty in accessory_needs.items():
+            product_quantities[p_id] = product_quantities.get(p_id, 0) + qty
 
         # Check availability for each unique product in the request
         for product_id, total_requested_qty in product_quantities.items():
@@ -787,6 +875,16 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
 
         return data
 
+    def _without_accessory_lines(self, items):
+        if not self.instance:
+            return list(items)
+        accessory_ids = set(
+            self.instance.items.filter(parent_item__isnull=False).values_list(
+                "booking_item_id", flat=True
+            )
+        )
+        return [i for i in items if i.get("booking_item_id") not in accessory_ids]
+
     def create(self, validated_data):
         items_data = validated_data.pop("items", [])
 
@@ -817,6 +915,7 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             item_data["total_price"] = (
                 item_data["unit_price"] * item_data["quantity_booked"]
             )
+            item_data.pop("booking_item_id", None)
 
             booking_item = BookingItem.objects.create(booking=booking, **item_data)
 
@@ -829,6 +928,10 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
                     pickup_date=booking.pickup_date,
                     return_date=booking.return_date,
                 )
+        if sync_accessory_items(booking):
+            # Charged accessories add to the total.
+            recalculate_booking_total(booking)
+            booking.save()
         return booking
 
     def update(self, instance, validated_data):
@@ -841,8 +944,11 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         if items_data is not None:
             # For simplicity in this demo/MVP, we'll sync items
             # In a real app, you might want more granular updates
+            # Accessory lines are not in the client's list; they follow
+            # their parent line (see sync_accessory_items below).
             existing_items = {
-                item.booking_item_id: item for item in instance.items.all()
+                item.booking_item_id: item
+                for item in instance.items.filter(parent_item__isnull=True)
             }
 
             for item_data in items_data:
@@ -859,6 +965,7 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
                     item_data["unit_price"] * item_data["quantity_booked"]
                 )
 
+                item_data.pop("booking_item_id", None)
                 if item_id and item_id in existing_items:
                     item = existing_items.pop(item_id)
                     for attr, value in item_data.items():
@@ -909,9 +1016,11 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
                     for unit in existing_units.values():
                         unit.delete()
 
-            # Delete removed items
+            # Delete removed items (their accessory lines go with them)
             for item in existing_items.values():
                 item.delete()
+
+            sync_accessory_items(instance)
 
         # Recalculate on every edit so a discount-only change updates the total.
         recalculate_booking_total(instance)

@@ -19,6 +19,12 @@ import { cn } from "@/src/utils";
 import { ActionMenu } from "../components/ActionMenu";
 import { AttachmentsModal } from "../components/AttachmentsPanel";
 import { RevenueDisplay } from "../components/RevenueDisplay";
+import {
+  FundingBadge,
+  FundingPicker,
+  apiError,
+} from "../components/payables/FundingPicker";
+import type { FundingSource } from "../types";
 
 export function GeneralExpenses() {
   const { showNotification, showConfirm } = useNotification();
@@ -45,7 +51,11 @@ export function GeneralExpenses() {
     amount: 0 as number | string,
     description: "",
     date: "",
+    funding_source: "company" as FundingSource,
+    creditor: null as number | null,
   });
+  // Part repaid: who is owed can't change any more.
+  const [fundingLocked, setFundingLocked] = useState(false);
 
   const defaultCurrencySymbol = localStorage.getItem("currencySymbol") || "$";
 
@@ -92,7 +102,10 @@ export function GeneralExpenses() {
       amount: 0 as number | string,
       description: "",
       date: "",
+      funding_source: "company",
+      creditor: null,
     });
+    setFundingLocked(false);
     setIsModalOpen(true);
   };
 
@@ -122,7 +135,10 @@ export function GeneralExpenses() {
       amount: parseFloat(expense.amount),
       description: expense.description || "",
       date: expense.date || "",
+      funding_source: expense.funding_source || "company",
+      creditor: expense.creditor ?? null,
     });
+    setFundingLocked(Number(expense.amount_repaid) > 0);
     setIsModalOpen(true);
   };
 
@@ -140,7 +156,7 @@ export function GeneralExpenses() {
           fetchStats();
         } catch (err) {
           console.error(err);
-          showNotification("Failed to delete expense", "error");
+          showNotification(apiError(err, "Failed to delete expense"), "error");
         }
       },
     });
@@ -160,19 +176,26 @@ export function GeneralExpenses() {
         date: formData.date || null,
       };
 
+      let saved: any;
       if (editingId) {
-        await GeneralExpenseService.update(editingId, payload);
+        saved = (await GeneralExpenseService.update(editingId, payload)).data;
         showNotification("Expense updated", "success");
       } else {
-        await GeneralExpenseService.create(payload);
+        saved = (await GeneralExpenseService.create(payload)).data;
         showNotification("Expense created", "success");
+      }
+      if (saved?.claim_status === "pending") {
+        showNotification(
+          "Saved. An admin needs to approve this claim before it counts as owed.",
+          "info",
+        );
       }
       setIsModalOpen(false);
       fetchExpenses(currentPage);
       fetchStats();
     } catch (err) {
       console.error(err);
-      showNotification("Failed to save expense", "error");
+      showNotification(apiError(err, "Failed to save expense"), "error");
     } finally {
       setIsSaving(false);
     }
@@ -348,6 +371,12 @@ export function GeneralExpenses() {
                             {exp.description}
                           </p>
                         )}
+                        <div className="mt-1">
+                          <FundingBadge
+                            expense={exp}
+                            currencySymbol={defaultCurrencySymbol}
+                          />
+                        </div>
                       </td>
                       <td className="py-3 px-4">
                         <span
@@ -408,6 +437,12 @@ export function GeneralExpenses() {
                             {exp.description}
                           </p>
                         )}
+                        <div className="mt-1">
+                          <FundingBadge
+                            expense={exp}
+                            currencySymbol={defaultCurrencySymbol}
+                          />
+                        </div>
                       </div>
                     </div>
                     <div className="text-right shrink-0">
@@ -599,6 +634,20 @@ export function GeneralExpenses() {
                   />
                 </div>
 
+                <FundingPicker
+                  value={{
+                    funding_source: formData.funding_source,
+                    creditor: formData.creditor,
+                  }}
+                  onChange={(f) => setFormData({ ...formData, ...f })}
+                  vendorId={
+                    formData.expense_type === "vendor" && formData.vendor
+                      ? parseInt(String(formData.vendor))
+                      : null
+                  }
+                  locked={fundingLocked}
+                />
+
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-[var(--text-muted)]">
                     Date (Optional)
@@ -643,7 +692,12 @@ export function GeneralExpenses() {
                     !String(formData.amount ?? "").trim() ||
                     (formData.expense_type === "vendor"
                       ? !String(formData.vendor ?? "").trim()
-                      : !formData.name?.trim())
+                      : !formData.name?.trim()) ||
+                    (formData.funding_source === "paid_by_other" &&
+                      !formData.creditor) ||
+                    (formData.funding_source === "on_credit" &&
+                      !formData.creditor &&
+                      !(formData.expense_type === "vendor" && formData.vendor))
                   }
                   className="px-6 py-2.5 bg-brand-primary text-white font-bold rounded-xl hover:bg-brand-secondary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >

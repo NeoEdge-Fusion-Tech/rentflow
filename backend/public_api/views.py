@@ -1,3 +1,4 @@
+from decimal import Decimal
 from rest_framework import generics, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -203,6 +204,14 @@ class PublicBookingRequestView(APIView):
                 )
                 total_amount += total_price
 
+            from inventory.booking_accessories import sync_accessory_items
+
+            # Products that go out with the requested ones get their own
+            # lines; charged ones add to the total.
+            if sync_accessory_items(booking):
+                total_amount = sum(
+                    (i.total_price for i in booking.items.all()), Decimal("0")
+                )
             booking.total_amount = total_amount
             booking.save()
 

@@ -373,6 +373,11 @@ export function BookingValidation() {
                     {item.product_name}
                   </span>
                 )}
+                {item.accessory_for && (
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-brand-primary/10 text-brand-primary">
+                    Goes with {item.accessory_for}
+                  </span>
+                )}
               </div>
               {remainingUnassigned > 0 && (
                 <div className="p-4 bg-[var(--bg-surface)] rounded-2xl border border-dashed border-[var(--border-soft)] space-y-3">
@@ -753,6 +758,8 @@ function HandoverSheet({
   const [payload, setPayload] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Free-text comment on a check in (condition, where it was left, ...).
+  const [comment, setComment] = useState("");
 
   const send = async (body: any) => {
     setBusy(true);
@@ -791,6 +798,7 @@ function HandoverSheet({
       booking_item_unit_id: unit.booking_item_unit_id,
     };
     if (unit.serial_number) body.serial_number = unit.serial_number;
+    if (isIn && comment.trim()) body.checklist_note = comment.trim();
     if (isBulk) {
       if (isIn) {
         body.qty_good = qty - damaged;
@@ -805,8 +813,15 @@ function HandoverSheet({
     send(body);
   };
 
+  // Keep the check-in comment alongside any note given on the kit checklist.
   const confirmChecklist = (answers: ChecklistAnswer[], note: string) =>
-    send({ ...payload, checklist: answers, checklist_note: note });
+    send({
+      ...payload,
+      checklist: answers,
+      checklist_note: [payload?.checklist_note, note.trim()]
+        .filter(Boolean)
+        .join("\n"),
+    });
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 backdrop-blur-sm">
@@ -918,6 +933,22 @@ function HandoverSheet({
                   </button>
                 ))}
               </div>
+            )}
+
+            {isIn && (
+              <label className="block space-y-1.5">
+                <span className="block text-xs font-bold text-[var(--text-muted)] uppercase tracking-widest">
+                  Comment (optional)
+                </span>
+                <textarea
+                  value={comment}
+                  onChange={(e) => setComment(e.target.value)}
+                  rows={3}
+                  maxLength={1000}
+                  placeholder="e.g. scratch on the lens hood, returned without its case"
+                  className="w-full px-3 py-2 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl text-sm text-[var(--text-main)] outline-none focus:border-brand-primary resize-none"
+                />
+              </label>
             )}
 
             {unit.accessories.length > 0 && (

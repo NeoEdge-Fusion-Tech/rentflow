@@ -487,6 +487,16 @@ class BookingItem(models.Model):
         blank=True,
         related_name="booking_items",
     )
+    # Set when this line was added because another line's product needs it
+    # (see ProductAccessory). Such lines are managed by the server: they
+    # follow the parent's quantity and go when the parent goes.
+    parent_item = models.ForeignKey(
+        "self",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="accessory_items",
+    )
     quantity_booked = models.PositiveIntegerField()
     unit_price = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
     total_price = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
@@ -630,6 +640,59 @@ class UnitAccessory(models.Model):
 
     def __str__(self):
         return f"{self.quantity} × {self.name}"
+
+
+class ProductAccessory(models.Model):
+    """
+    A product that goes out with another product (a tripod with a camera).
+
+    Unlike UnitAccessory (a part with no stock of its own), the accessory is a
+    stock product: booking the parent adds a booking line for it, so it is
+    held for the dates, assigned a unit and scanned out and back in like any
+    other item. It is free unless `is_charged` is set, in which case its own
+    rental price is added.
+    """
+
+    accessory_link_id = models.AutoField(primary_key=True)
+    product = models.ForeignKey(
+        Product, on_delete=models.CASCADE, related_name="linked_accessories"
+    )
+    accessory = models.ForeignKey(
+        Product, on_delete=models.CASCADE, related_name="accessory_for"
+    )
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="product_accessories",
+    )
+    # Per piece of the parent: 2 per camera, 3 cameras booked -> 6.
+    quantity = models.PositiveIntegerField(default=1)
+    is_charged = models.BooleanField(default=False)
+    sort_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "accessory_link_id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["product", "accessory"], name="unique_product_accessory"
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(product=models.F("accessory")),
+                name="product_accessory_not_self",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self.organization_id and self.product_id:
+            self.organization_id = self.product.organization_id
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.quantity} × {self.accessory} with {self.product}"
 
 
 class HandoverCheck(models.Model):

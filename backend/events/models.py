@@ -1,5 +1,6 @@
 from django.db import models
 from django.conf import settings
+from payables.models import FundedExpense
 
 
 class Event(models.Model):
@@ -51,7 +52,7 @@ class Event(models.Model):
         return self.name
 
 
-class ExpenseLineItem(models.Model):
+class ExpenseLineItem(FundedExpense):
     expense_id = models.AutoField(primary_key=True)
     event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="expenses")
     # Denormalized for tenant-isolation filtering without a join (matches Payment.organization).

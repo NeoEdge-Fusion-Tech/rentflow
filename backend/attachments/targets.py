@@ -15,6 +15,10 @@ TARGETS = {
     ),
     # Proof of a client's payment against an invoice (bank transfer slip...).
     "payment": ("payment.Payment", ["payment_receipt", "other"]),
+    # Proof the company paid back money it owed.
+    "repayment": ("payables.Repayment", ["payment_receipt", "other"]),
+    # Proof of money someone lent or advanced the company.
+    "money_received": ("payables.MoneyReceived", ["payment_receipt", "other"]),
 }
 
 

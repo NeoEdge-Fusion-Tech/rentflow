@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from payables.serializers import FUNDING_FIELDS, FundingFieldsMixin
 from users.mixins import TenantSerializerMixin
 from .models import (
     Payment,
@@ -664,7 +665,9 @@ class PaymentSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         ]
 
 
-class GeneralExpenseSerializer(TenantSerializerMixin, serializers.ModelSerializer):
+class GeneralExpenseSerializer(
+    TenantSerializerMixin, FundingFieldsMixin, serializers.ModelSerializer
+):
     vendor_name = serializers.CharField(source="vendor.service", read_only=True)
 
     class Meta:
@@ -682,5 +685,9 @@ class GeneralExpenseSerializer(TenantSerializerMixin, serializers.ModelSerialize
             "created_at",
             "updated_at",
             "created_by",
+            *FUNDING_FIELDS,
         ]
         read_only_fields = ["created_at", "updated_at", "created_by", "organization"]
+
+    def validate(self, data):
+        return self.validate_funding(data)

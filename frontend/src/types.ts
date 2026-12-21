@@ -216,6 +216,16 @@ export interface FeedbackResponse {
 /** A part that travels with a product unit (bolts, batteries, cables...). */
 export type KitItemKind = "accessory" | "consumable";
 
+/** A stock product that goes out with another product (see ProductAccessory). */
+export interface LinkedAccessory {
+  accessory: number;
+  accessory_name?: string;
+  /** Per piece of the parent product. */
+  quantity: number;
+  /** Charge the accessory's own rental price; otherwise included free. */
+  is_charged: boolean;
+}
+
 export interface UnitAccessory {
   accessory_id?: number;
   /** Consumables (batteries, tape...) are expected to be used up. */
@@ -276,4 +286,105 @@ export interface HandoverCheck {
   resolved_by_name: string | null;
   resolution_note: string | null;
   lines: HandoverCheckLine[];
+}
+
+// --- Payables: what the company owes -------------------------------------
+
+export type FundingSource = "company" | "paid_by_other" | "on_credit";
+export type ClaimStatus = "approved" | "pending" | "rejected";
+
+export interface Creditor {
+  creditor_id: number;
+  kind: "member" | "vendor" | "other";
+  user: number | null;
+  vendor: number | null;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  display_name: string;
+}
+
+export interface CreditorBalance extends Creditor {
+  owed: string;
+  repaid: string;
+  outstanding: string;
+  pending: string;
+  /** Everything owed has been paid back. */
+  settled?: boolean;
+}
+
+/** general/event = an expense; received = money lent or advanced to the company. */
+export type DebtKind = "general" | "event" | "received";
+export type DebtStatus =
+  | "open"
+  | "part_paid"
+  | "closed"
+  | "pending"
+  | "rejected";
+
+export interface DebtRow {
+  kind: DebtKind;
+  expense_id: number;
+  name: string;
+  date: string;
+  amount: string;
+  repaid: string;
+  outstanding: string | null;
+  funding_source: FundingSource | "received";
+  claim_status: ClaimStatus;
+  review_note: string | null;
+  creditor: number;
+  creditor_name: string;
+  status: DebtStatus;
+  closed_on: string | null;
+  reference?: string | null;
+  event_id?: number;
+  event_name?: string | null;
+  can_review?: boolean;
+  allocate?: string;
+}
+
+export interface RepaymentRecord {
+  repayment_id: number;
+  creditor: number;
+  creditor_name: string;
+  amount: string;
+  date: string;
+  bank_account: number | null;
+  bank_account_name: string | null;
+  reference: string | null;
+  note: string | null;
+  recorded_by_name: string | null;
+  created_at: string;
+  allocations: {
+    allocation_id: number;
+    kind: DebtKind;
+    expense_id: number;
+    expense_name: string;
+    amount: string;
+  }[];
+}
+
+export interface MoneyReceivedRecord {
+  money_received_id: number;
+  creditor: number;
+  creditor_name: string;
+  creditor_kind: string;
+  amount: string;
+  date: string;
+  purpose: string;
+  bank_account: number | null;
+  bank_account_name: string | null;
+  reference: string | null;
+  note: string | null;
+  recorded_by_name: string | null;
+  created_at: string;
+  amount_repaid: string;
+  amount_outstanding: string;
+  status: DebtStatus;
+}
+
+export interface CreditorLedger extends CreditorBalance {
+  debts: DebtRow[];
+  repayments: RepaymentRecord[];
 }

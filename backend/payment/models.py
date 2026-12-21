@@ -3,6 +3,7 @@ from django.db import models, IntegrityError, transaction
 from django.conf import settings
 from django.utils import timezone
 from inventory.models import Booking
+from payables.models import FundedExpense
 
 
 def _next_document_number(model, organization, number_field, prefix):
@@ -443,7 +444,7 @@ class SubscriptionPayment(models.Model):
         return f"{self.organization.name} - {self.amount} - {self.status}"
 
 
-class GeneralExpense(models.Model):
+class GeneralExpense(FundedExpense):
     general_expense_id = models.AutoField(primary_key=True)
     organization = models.ForeignKey(
         "users.Organization", on_delete=models.CASCADE, related_name="general_expenses"

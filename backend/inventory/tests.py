@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.utils import timezone
@@ -719,3 +721,225 @@ class ConsumableTests(KitTestCase):
             is_critical=True,
         )
         self.assertFalse(acc.is_critical)
+
+
+class ProductAccessoryTests(KitTestCase):
+    """A stock product can go out with another product (a tripod with a
+    camera): it gets its own booking line, held for the dates and scanned
+    like any other item."""
+
+    def setUp(self):
+        super().setUp()
+        SubscriptionPlan.objects.filter(name="Free").update(
+            has_booking=True, max_inventory_booking_per_month=-1
+        )
+        category = self.product.category
+        self.camera = Product.objects.create(
+            organization=self.org, category=category, name="Camera"
+        )
+        ProductUnit.objects.create(
+            product=self.camera, serial_number="CAM-1", rental_price=15000
+        )
+        ProductUnit.objects.create(
+            product=self.camera, serial_number="CAM-2", rental_price=15000
+        )
+        self.tripod = Product.objects.create(
+            organization=self.org, category=category, name="Tripod"
+        )
+        for n in range(3):
+            ProductUnit.objects.create(
+                product=self.tripod, serial_number=f"TRI-{n}", rental_price=2000
+            )
+        for p in (self.camera, self.tripod):
+            p.save()  # refresh stock counts
+
+    def link(self, quantity=1, is_charged=False):
+        return self.api.patch(
+            f"/api/inventory/products/{self.camera.pk}/",
+            {
+                "linked_accessories": [
+                    {
+                        "accessory": self.tripod.pk,
+                        "quantity": quantity,
+                        "is_charged": is_charged,
+                    }
+                ]
+            },
+            format="json",
+        )
+
+    def create_booking(self, qty=1, start_offset=0):
+        start = timezone.now() + timezone.timedelta(days=10 + start_offset)
+        return self.api.post(
+            "/api/inventory/bookings/",
+            {
+                "client": self.customer.pk,
+                "booking_title": "Shoot",
+                "pickup_date": start.isoformat(),
+                "return_date": (start + timezone.timedelta(days=2)).isoformat(),
+                "status": "confirmed",
+                "items": [
+                    {
+                        "product": self.camera.pk,
+                        "quantity_booked": qty,
+                        "unit_price": "15000",
+                    }
+                ],
+            },
+            format="json",
+        )
+
+    def lines(self, booking_id):
+        return {
+            i.product.name: i for i in BookingItem.objects.filter(booking_id=booking_id)
+        }
+
+    # --- product setup ----------------------------------------------------
+
+    def test_link_is_saved_and_returned(self):
+        res = self.link(quantity=2)
+        self.assertEqual(res.status_code, 200, res.json())
+        self.assertEqual(
+            res.json()["linked_accessories"],
+            [
+                {
+                    "accessory": self.tripod.pk,
+                    "accessory_name": "Tripod",
+                    "quantity": 2,
+                    "is_charged": False,
+                }
+            ],
+        )
+
+    def test_product_cannot_be_its_own_accessory(self):
+        res = self.api.patch(
+            f"/api/inventory/products/{self.camera.pk}/",
+            {"linked_accessories": [{"accessory": self.camera.pk}]},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+
+    def test_other_orgs_product_cannot_be_linked(self):
+        other = Organization.objects.create(name="Other", email="o@example.com")
+        theirs = Product.objects.create(
+            organization=other,
+            category=ProductCategory.objects.create(organization=other, name="X"),
+            name="Theirs",
+        )
+        res = self.api.patch(
+            f"/api/inventory/products/{self.camera.pk}/",
+            {"linked_accessories": [{"accessory": theirs.pk}]},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+
+    # --- bookings ---------------------------------------------------------
+
+    def test_booking_adds_free_accessory_line(self):
+        self.link(quantity=2)
+        res = self.create_booking(qty=1)
+        self.assertEqual(res.status_code, 201, res.json())
+        lines = self.lines(res.json()["booking_id"])
+        tripod = lines["Tripod"]
+        self.assertEqual(tripod.parent_item, lines["Camera"])
+        self.assertEqual(tripod.quantity_booked, 2)
+        self.assertEqual(tripod.unit_price, 0)
+        self.assertEqual(Decimal(res.json()["total_amount"]), Decimal("15000"))
+
+    def test_charged_accessory_adds_to_total(self):
+        self.link(is_charged=True)
+        res = self.create_booking(qty=1)
+        self.assertEqual(res.status_code, 201, res.json())
+        booking = Booking.objects.get(pk=res.json()["booking_id"])
+        self.assertEqual(booking.total_amount, Decimal("17000"))
+
+    def test_accessory_stock_is_held(self):
+        # 2 tripods per camera, 3 tripods in stock: the second camera
+        # booking for the same dates would need 4.
+        self.link(quantity=2)
+        self.assertEqual(self.create_booking(qty=1).status_code, 201)
+        res = self.create_booking(qty=1)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("Tripod", str(res.json()))
+
+    def test_edit_keeps_accessory_line_and_follows_quantity(self):
+        self.link()
+        booking = self.create_booking(qty=1).json()
+        tripod_before = self.lines(booking["booking_id"])["Tripod"]
+        camera = next(i for i in booking["items"] if i["parent_item"] is None)
+        # The client echoes every line back, accessory included.
+        res = self.api.patch(
+            f"/api/inventory/bookings/{booking['booking_id']}/",
+            {
+                "items": [
+                    {
+                        "booking_item_id": camera["booking_item_id"],
+                        "product": self.camera.pk,
+                        "quantity_booked": 2,
+                        "unit_price": "15000",
+                    },
+                    {
+                        "booking_item_id": tripod_before.pk,
+                        "product": self.tripod.pk,
+                        "quantity_booked": 1,
+                        "unit_price": "0",
+                    },
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200, res.json())
+        items = BookingItem.objects.filter(booking_id=booking["booking_id"])
+        self.assertEqual(items.count(), 2)
+        tripod = items.get(product=self.tripod)
+        self.assertEqual(tripod.pk, tripod_before.pk)
+        self.assertEqual(tripod.quantity_booked, 2)
+        self.assertEqual(items.get(product=self.camera).pk, camera["booking_item_id"])
+
+    def test_removing_parent_removes_accessory(self):
+        self.link()
+        self.make_unit("BOOTH-1")
+        self.product.save()
+        booking = self.create_booking(qty=1).json()
+        res = self.api.patch(
+            f"/api/inventory/bookings/{booking['booking_id']}/",
+            {
+                "items": [
+                    {
+                        "product": self.product.pk,
+                        "quantity_booked": 1,
+                        "unit_price": "0",
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200, res.json())
+        names = set(self.lines(booking["booking_id"]))
+        self.assertEqual(names, {"360 Booth"})
+
+    def test_invoice_shows_included_accessory(self):
+        from payment.models import Invoice
+
+        self.link()
+        booking = self.create_booking(qty=1).json()
+        invoice = Invoice.objects.get(booking_id=booking["booking_id"])
+        lines = list(
+            invoice.line_items.values_list("name", "unit_price", "description")
+        )
+        self.assertEqual(lines[0][:2], ("Camera", Decimal("15000")))
+        self.assertEqual(lines[1], ("Tripod", Decimal("0"), "Included with Camera"))
+        self.assertEqual(invoice.total_amount, Decimal("15000"))
+
+    def test_validator_labels_accessory(self):
+        self.link()
+        booking = self.create_booking(qty=1).json()
+        res = self.api.get(
+            f"/api/inventory/validation/bookings/{booking['booking_id']}/"
+        )
+        self.assertEqual(res.status_code, 200)
+        items = res.json()["items"]
+        self.assertEqual(
+            [(i["product_name"], i["accessory_for"]) for i in items],
+            [("Camera", None), ("Tripod", "Camera")],
+        )
