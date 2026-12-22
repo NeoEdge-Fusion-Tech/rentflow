@@ -116,23 +116,40 @@ export function Payables() {
       )}
 
       {summary && (
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <Stat
+            label="Total owed"
+            value={<Money sym={sym} value={summary.total_owed} />}
+            hint="Everything ever owed = repaid + still owed"
+          />
+          <Stat
+            label="Total repaid"
+            value={<Money sym={sym} value={summary.total_repaid} />}
+            tone="text-emerald-600"
+            hint="All repayments to date"
+          />
           <Stat
             label="Still owed"
             value={<Money sym={sym} value={summary.outstanding} />}
             danger={Number(summary.outstanding) > 0}
-          />
-          <Stat
-            label="Paid by others"
-            value={<Money sym={sym} value={summary.owed_to_people} />}
-          />
-          <Stat
-            label="Bought on credit"
-            value={<Money sym={sym} value={summary.owed_to_vendors} />}
-          />
-          <Stat
-            label="Money received owed"
-            value={<Money sym={sym} value={summary.owed_for_money_received} />}
+            hint={
+              <span className="block space-y-0.5">
+                {(
+                  [
+                    ["Paid by others", summary.owed_to_people],
+                    ["Bought on credit", summary.owed_to_vendors],
+                    ["Money received", summary.owed_for_money_received],
+                  ] as const
+                ).map(([label, v]) => (
+                  <span key={label} className="flex justify-between gap-2">
+                    <span>{label}</span>
+                    <span className="font-bold">
+                      <Money sym={sym} value={v} />
+                    </span>
+                  </span>
+                ))}
+              </span>
+            }
           />
           <Stat
             label="Repaid this month"
@@ -254,12 +271,14 @@ function Stat({
   value,
   tone = "text-[var(--text-main)]",
   danger,
+  hint,
 }: {
   label: string;
   value: any;
   tone?: string;
   /** Money the company still owes: shown in red. */
   danger?: boolean;
+  hint?: any;
 }) {
   return (
     <div
@@ -286,6 +305,16 @@ function Stat({
       >
         {value}
       </p>
+      {hint && (
+        <div
+          className={cn(
+            "mt-2 text-[11px]",
+            danger ? "text-rose-600/80" : "text-[var(--text-muted)]",
+          )}
+        >
+          {hint}
+        </div>
+      )}
     </div>
   );
 }

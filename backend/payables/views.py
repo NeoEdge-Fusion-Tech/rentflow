@@ -521,7 +521,12 @@ class SummaryView(APIView):
             s: Decimal("0")
             for s in (*FundedExpense.DEBT_SOURCES, MoneyReceived.funding_source)
         }
+        # Every approved debt ever recorded: total owed = repaid + still owed.
+        total_owed = Decimal("0")
+        total_repaid = Decimal("0")
         for item in services.debts(org):
+            total_owed += Decimal(item["expense"].amount)
+            total_repaid += item["repaid"]
             if item["outstanding"] <= 0:
                 continue
             e = item["expense"]
@@ -545,6 +550,8 @@ class SummaryView(APIView):
         )
         return Response(
             {
+                "total_owed": _money(total_owed),
+                "total_repaid": _money(total_repaid),
                 "outstanding": _money(outstanding),
                 "owed_to_people": _money(by_source[FundedExpense.FUNDING_OTHER]),
                 "owed_to_vendors": _money(by_source[FundedExpense.FUNDING_CREDIT]),

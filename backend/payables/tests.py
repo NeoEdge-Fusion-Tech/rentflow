@@ -392,6 +392,8 @@ class RepaymentTests(PayablesTestCase):
         res = self.api(self.admin).get("/api/payables/summary/")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data["outstanding"], "4000.00")
+        self.assertEqual(res.data["total_owed"], "5000.00")
+        self.assertEqual(res.data["total_repaid"], "1000.00")
         self.assertEqual(res.data["repaid_this_month"], "1000.00")
         aging = {a["bucket"]: a["amount"] for a in res.data["aging"]}
         self.assertEqual(aging["0-30"], "2000.00")
