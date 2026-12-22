@@ -18,6 +18,7 @@ import {
   Paperclip,
   Link2,
   CreditCard,
+  HandCoins,
 } from "lucide-react";
 import { cn } from "@/src/utils";
 import { useNotification } from "../context/NotificationContext";
@@ -31,6 +32,11 @@ import {
 } from "../api";
 import { ActionMenu } from "../components/ActionMenu";
 import { AttachmentsModal } from "../components/AttachmentsPanel";
+import {
+  PayDebtModal,
+  isPayableExpense,
+  useCanPayBack,
+} from "../components/payables/PayDebtModal";
 import { FeedbackQrSheet } from "../components/FeedbackQrSheet";
 import { ProjectFeedbackPanel } from "../components/ProjectFeedbackPanel";
 import { ProjectVendorReviews } from "../components/VendorReviews";
@@ -214,6 +220,10 @@ export function EventDetail() {
   };
 
   const [receiptsFor, setReceiptsFor] = useState<any | null>(null);
+  const [payFor, setPayFor] = useState<any | null>(null);
+  const canPayBack = useCanPayBack();
+  const payBack = (exp: any) =>
+    canPayBack && isPayableExpense(exp) ? () => setPayFor(exp) : undefined;
 
   const expenseActions = (exp: any) => [
     { label: "Edit", icon: Edit2, onClick: () => openEditExpense(exp) },
@@ -227,6 +237,18 @@ export function EventDetail() {
       icon: Paperclip,
       onClick: () => setReceiptsFor(exp),
     },
+    ...(payBack(exp)
+      ? [
+          {
+            label:
+              Number(exp.amount_outstanding) > 0
+                ? `Pay back ${exp.creditor_name}`
+                : "Payments to " + exp.creditor_name,
+            icon: HandCoins,
+            onClick: () => setPayFor(exp),
+          },
+        ]
+      : []),
     {
       label: "Delete",
       icon: Trash2,
@@ -685,6 +707,7 @@ export function EventDetail() {
                             <FundingBadge
                               expense={exp}
                               currencySymbol={defaultCurrencySymbol}
+                              onPay={payBack(exp)}
                             />
                           </div>
                           {exp.expense_type === "vendor" &&
@@ -790,6 +813,7 @@ export function EventDetail() {
                       <FundingBadge
                         expense={exp}
                         currencySymbol={defaultCurrencySymbol}
+                        onPay={payBack(exp)}
                       />
                       <span
                         className={cn(
@@ -1413,6 +1437,16 @@ export function EventDetail() {
         </div>
       )}
 
+      {payFor && (
+        <PayDebtModal
+          creditorId={payFor.creditor}
+          kind="event"
+          expenseId={payFor.expense_id}
+          currencySymbol={defaultCurrencySymbol}
+          onClose={() => setPayFor(null)}
+          onChanged={() => fetchExpenses()}
+        />
+      )}
       {receiptsFor && (
         <AttachmentsModal
           title="Receipts & invoices"

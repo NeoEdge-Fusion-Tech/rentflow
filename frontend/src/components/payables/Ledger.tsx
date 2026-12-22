@@ -101,6 +101,7 @@ export function DebtList({
   debts,
   onProof,
   onDelete,
+  onOpen,
 }: {
   sym: string;
   debts: DebtRow[];
@@ -108,6 +109,8 @@ export function DebtList({
   onProof?: (d: DebtRow) => void;
   /** Remove a money-received row (only while nothing is repaid). */
   onDelete?: (d: DebtRow) => void;
+  /** Open one debt: its payments and receipts, and pay what's left. */
+  onOpen?: (d: DebtRow) => void;
 }) {
   if (!debts.length)
     return (
@@ -177,6 +180,15 @@ export function DebtList({
                     {fmtMoney(sym, d.outstanding)} left
                   </p>
                 ))}
+              {onOpen && d.claim_status === "approved" && (
+                <button
+                  type="button"
+                  onClick={() => onOpen(d)}
+                  className="mt-1 text-[11px] font-black text-brand-primary hover:underline"
+                >
+                  {closed ? "Payments & receipts" : "Pay this"}
+                </button>
+              )}
             </div>
           </div>
         );

@@ -7,6 +7,7 @@ import { AttachmentsModal } from "../components/AttachmentsPanel";
 import { apiError } from "../components/payables/FundingPicker";
 import { RepaymentForm } from "../components/payables/RepaymentForm";
 import { MoneyReceivedForm } from "../components/payables/MoneyReceivedForm";
+import { PayDebtModal } from "../components/payables/PayDebtModal";
 import {
   BalanceCards,
   DebtList,
@@ -418,6 +419,7 @@ function CreditorDrawer({
   const [receiving, setReceiving] = useState(false);
   const [proofFor, setProofFor] = useState<RepaymentRecord | null>(null);
   const [receivedProof, setReceivedProof] = useState<DebtRow | null>(null);
+  const [payDebt, setPayDebt] = useState<DebtRow | null>(null);
 
   const load = () =>
     PayablesService.creditor(id)
@@ -566,6 +568,7 @@ function CreditorDrawer({
                 debts={ledger.debts}
                 onProof={setReceivedProof}
                 onDelete={removeReceived}
+                onOpen={setPayDebt}
               />
             </section>
 
@@ -596,6 +599,19 @@ function CreditorDrawer({
             { value: "other", label: "Other" },
           ]}
           onClose={() => setProofFor(null)}
+        />
+      )}
+      {payDebt && (
+        <PayDebtModal
+          creditorId={id}
+          kind={payDebt.kind}
+          expenseId={payDebt.expense_id}
+          currencySymbol={sym}
+          onClose={() => setPayDebt(null)}
+          onChanged={() => {
+            load();
+            onChanged();
+          }}
         />
       )}
       {receivedProof && (

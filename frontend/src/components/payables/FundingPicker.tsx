@@ -74,6 +74,8 @@ export function FundingPicker({
   const [creditors, setCreditors] = useState<Creditor[]>([]);
   const [vendors, setVendors] = useState<{ id: number; name: string }[]>([]);
   const [adding, setAdding] = useState(false);
+  // "Someone else paid": a team member, or a person not on the team.
+  const [who, setWho] = useState<"team" | "outside">("team");
   const [newName, setNewName] = useState("");
   const [newPhone, setNewPhone] = useState("");
   const [busy, setBusy] = useState(false);
@@ -130,6 +132,13 @@ export function FundingPicker({
     if (!c) return "";
     return c.kind === "member" && c.user ? `m:${c.user}` : `c:${c.creditor_id}`;
   })();
+
+  const currentWho: "team" | "outside" = selected.startsWith("c:")
+    ? "outside"
+    : "team";
+  useEffect(() => {
+    if (value.creditor && selected) setWho(currentWho);
+  }, [value.creditor, selected]);
 
   const pickPerson = async (key: string) => {
     if (key === "add") {
@@ -199,72 +208,126 @@ export function FundingPicker({
           " Part of this has been repaid, so who is owed can't change."}
       </p>
 
-      {value.funding_source === "paid_by_other" && !adding && (
-        <select
-          value={selected}
-          disabled={busy || locked}
-          onChange={(e) => pickPerson(e.target.value)}
-          className={cn(field, "cursor-pointer")}
-        >
-          <option value="">Who paid?</option>
-          {members.length > 0 && (
-            <optgroup label="Team">
+      {value.funding_source === "paid_by_other" && (
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-soft)]">
+            {(
+              [
+                ["team", "Team member", UserRound],
+                ["outside", "Not on the team", UserPlus],
+              ] as const
+            ).map(([key, label, Icon]) => (
+              <button
+                key={key}
+                type="button"
+                disabled={locked}
+                onClick={() => {
+                  setWho(key);
+                  setAdding(key === "outside" && others.length === 0);
+                  if (key !== currentWho)
+                    onChange({ ...value, creditor: null });
+                }}
+                className={cn(
+                  "flex items-center justify-center gap-1.5 h-9 rounded-lg text-xs font-bold transition-colors disabled:opacity-50",
+                  who === key
+                    ? "bg-[var(--bg-surface)] text-[var(--text-main)] shadow-sm"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-main)]",
+                )}
+              >
+                <Icon className="w-3.5 h-3.5" /> {label}
+              </button>
+            ))}
+          </div>
+
+          {who === "team" && (
+            <select
+              value={selected.startsWith("m:") ? selected : ""}
+              disabled={busy || locked}
+              onChange={(e) => pickPerson(e.target.value)}
+              className={cn(field, "cursor-pointer")}
+            >
+              <option value="">Which team member paid?</option>
               {members.map((m) => (
                 <option key={m.id} value={`m:${m.id}`}>
                   {m.name}
                 </option>
               ))}
-            </optgroup>
+            </select>
           )}
-          {others.length > 0 && (
-            <optgroup label="Others">
-              {others.map((c) => (
-                <option key={c.creditor_id} value={`c:${c.creditor_id}`}>
-                  {c.display_name}
-                </option>
-              ))}
-            </optgroup>
-          )}
-          <option value="add">+ Someone else…</option>
-        </select>
-      )}
 
-      {value.funding_source === "paid_by_other" && adding && (
-        <div className="p-3 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-app)] space-y-2">
-          <p className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-main)]">
-            <UserPlus className="w-4 h-4 text-brand-primary" /> Someone outside
-            the team
-          </p>
-          <input
-            autoFocus
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            placeholder="Name"
-            className={field}
-          />
-          <input
-            value={newPhone}
-            onChange={(e) => setNewPhone(e.target.value)}
-            placeholder="Phone (optional)"
-            className={field}
-          />
-          <div className="flex gap-2 justify-end">
-            <button
-              type="button"
-              onClick={() => setAdding(false)}
-              className="px-3 py-2 text-xs font-bold text-[var(--text-muted)]"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={busy || !newName.trim()}
-              onClick={addPerson}
-              className="px-3 py-2 text-xs font-black uppercase rounded-lg bg-brand-primary text-brand-accent disabled:opacity-50"
-            >
-              Add
-            </button>
-          </div>
+          {who === "outside" && !adding && (
+            <div className="flex gap-2">
+              <select
+                value={selected.startsWith("c:") ? selected : ""}
+                disabled={busy || locked}
+                onChange={(e) => pickPerson(e.target.value)}
+                className={cn(field, "cursor-pointer flex-1")}
+              >
+                <option value="">Choose someone added before</option>
+                {others.map((c) => (
+                  <option key={c.creditor_id} value={`c:${c.creditor_id}`}>
+                    {c.display_name}
+                  </option>
+                ))}
+              </select>
+              {!locked && (
+                <button
+                  type="button"
+                  onClick={() => setAdding(true)}
+                  className="px-3 h-11 rounded-xl border border-[var(--border-soft)] text-xs font-bold text-brand-primary shrink-0"
+                >
+                  + New name
+                </button>
+              )}
+            </div>
+          )}
+
+          {who === "outside" && adding && (
+            <div className="p-3 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-app)] space-y-2">
+              <p className="text-xs text-[var(--text-muted)]">
+                Just their name. They won't be added to your team or get a
+                login.
+              </p>
+              <input
+                autoFocus
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addPerson();
+                  }
+                }}
+                placeholder="Name of the person who paid"
+                className={field}
+              />
+              <input
+                value={newPhone}
+                onChange={(e) => setNewPhone(e.target.value)}
+                placeholder="Phone (optional)"
+                className={field}
+              />
+              <div className="flex gap-2 justify-end">
+                {others.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setAdding(false)}
+                    className="px-3 py-2 text-xs font-bold text-[var(--text-muted)]"
+                  >
+                    Cancel
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={busy || !newName.trim()}
+                  onClick={addPerson}
+                  className="px-3 py-2 text-xs font-black uppercase rounded-lg bg-brand-primary text-brand-accent disabled:opacity-50"
+                >
+                  Use this name
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -306,9 +369,12 @@ export function FundingPicker({
 export function FundingBadge({
   expense,
   currencySymbol,
+  onPay,
 }: {
   expense: any;
   currencySymbol: string;
+  /** Makes an approved debt clickable: opens its payments. */
+  onPay?: () => void;
 }) {
   if (!expense?.funding_source || expense.funding_source === "company")
     return null;
@@ -337,14 +403,25 @@ export function FundingBadge({
     text = `Repaid to ${expense.creditor_name}`;
     tone = "bg-emerald-500/10 text-emerald-600";
   }
-  return (
-    <span
-      className={cn(
-        "inline-block px-2 py-0.5 rounded-md text-[10px] font-bold tracking-wide",
-        tone,
-      )}
-    >
-      {text}
-    </span>
+  const cls = cn(
+    "inline-block px-2 py-0.5 rounded-md text-[10px] font-bold tracking-wide",
+    tone,
   );
+  if (onPay && status === "approved") {
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onPay();
+        }}
+        className={cn(cls, "hover:ring-1 hover:ring-current")}
+        title="See payments and pay back"
+      >
+        {text}
+        {Number(expense.amount_outstanding) > 0 ? " · Pay back" : " · View"}
+      </button>
+    );
+  }
+  return <span className={cls}>{text}</span>;
 }
