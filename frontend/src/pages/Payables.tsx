@@ -72,12 +72,7 @@ export function Payables() {
   if (forbidden) {
     return (
       <div className="p-8 text-center text-[var(--text-muted)]">
-        You don't have access to company payables. To see what the company owes
-        you, open{" "}
-        <a href="/owed-to-me" className="text-brand-primary font-bold">
-          Owed to me
-        </a>
-        .
+        You don't have access to company payables.
       </div>
     );
   }
@@ -90,8 +85,9 @@ export function Payables() {
             Payables
           </h1>
           <p className="text-sm text-[var(--text-muted)]">
-            What the company owes to team members, outside people and vendors,
-            including money they lent it, and what has been paid back.
+            What the company owes outside people, for expenses they paid, goods
+            bought on credit and money they lent it, and what has been paid
+            back.
           </p>
         </div>
         {!receiving && (
@@ -124,14 +120,14 @@ export function Payables() {
           <Stat
             label="Still owed"
             value={<Money sym={sym} value={summary.outstanding} />}
-            tone="text-brand-primary"
+            danger={Number(summary.outstanding) > 0}
           />
           <Stat
-            label="Owed to people"
+            label="Paid by others"
             value={<Money sym={sym} value={summary.owed_to_people} />}
           />
           <Stat
-            label="Owed to vendors"
+            label="Bought on credit"
             value={<Money sym={sym} value={summary.owed_to_vendors} />}
           />
           <Stat
@@ -224,7 +220,7 @@ export function Payables() {
                       <CheckCircle2 className="w-4 h-4" /> Settled
                     </p>
                   ) : (
-                    <p className="font-black text-brand-primary">
+                    <p className="font-black text-rose-600">
                       <Money sym={sym} value={c.outstanding} />
                     </p>
                   )}
@@ -257,17 +253,39 @@ function Stat({
   label,
   value,
   tone = "text-[var(--text-main)]",
+  danger,
 }: {
   label: string;
   value: any;
   tone?: string;
+  /** Money the company still owes: shown in red. */
+  danger?: boolean;
 }) {
   return (
-    <div className="p-4 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-soft)]">
-      <p className="text-[10px] font-black uppercase tracking-widest text-[var(--text-muted)]">
+    <div
+      className={cn(
+        "p-4 rounded-2xl border",
+        danger
+          ? "bg-rose-500/10 border-rose-500/30"
+          : "bg-[var(--bg-surface)] border-[var(--border-soft)]",
+      )}
+    >
+      <p
+        className={cn(
+          "text-[10px] font-black uppercase tracking-widest",
+          danger ? "text-rose-600" : "text-[var(--text-muted)]",
+        )}
+      >
         {label}
       </p>
-      <p className={cn("text-xl font-black mt-1", tone)}>{value}</p>
+      <p
+        className={cn(
+          "text-xl font-black mt-1",
+          danger ? "text-rose-600" : tone,
+        )}
+      >
+        {value}
+      </p>
     </div>
   );
 }

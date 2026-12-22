@@ -136,6 +136,9 @@ class CreditorListView(APIView):
             "user", "vendor"
         )
         rows = [_balance_row(c, balances[c.pk]) for c in creditors]
+        # Someone the company never owed anything (e.g. their only expense
+        # was deleted) isn't a payable at all.
+        rows = [r for r in rows if Decimal(r["owed"]) > 0 or Decimal(r["pending"]) > 0]
         if request.query_params.get("owing") == "true":
             rows = [
                 r

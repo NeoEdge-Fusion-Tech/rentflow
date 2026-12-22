@@ -1222,17 +1222,6 @@ export function EventDetail() {
                     creditor: expenseForm.creditor,
                   }}
                   onChange={(f) => setExpenseForm({ ...expenseForm, ...f })}
-                  vendorId={
-                    expenseForm.expense_type === "vendor" && expenseForm.vendor
-                      ? parseInt(String(expenseForm.vendor))
-                      : null
-                  }
-                  vendorName={
-                    vendors.find(
-                      (v: any) =>
-                        String(v.vendor_id) === String(expenseForm.vendor),
-                    )?.business_name
-                  }
                   locked={Number(editingExpense?.amount_repaid) > 0}
                 />
 
@@ -1287,14 +1276,8 @@ export function EventDetail() {
                     (expenseForm.expense_type === "vendor"
                       ? !String(expenseForm.vendor ?? "").trim()
                       : !expenseForm.name?.trim()) ||
-                    (expenseForm.funding_source === "paid_by_other" &&
-                      !expenseForm.creditor) ||
-                    (expenseForm.funding_source === "on_credit" &&
-                      !expenseForm.creditor &&
-                      !(
-                        expenseForm.expense_type === "vendor" &&
-                        expenseForm.vendor
-                      ))
+                    (expenseForm.funding_source !== "company" &&
+                      !expenseForm.creditor)
                   }
                   className="px-6 py-2.5 bg-brand-primary text-white font-bold rounded-xl hover:bg-brand-secondary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >

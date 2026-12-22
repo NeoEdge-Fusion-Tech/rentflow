@@ -23,7 +23,6 @@ export function MoneyReceivedForm({ creditor, onDone, onCancel }: Props) {
   const [creditorId, setCreditorId] = useState<number | null>(
     creditor?.creditor_id ?? null,
   );
-  const [members, setMembers] = useState<{ id: number; name: string }[]>([]);
   const [creditors, setCreditors] = useState<Creditor[]>([]);
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState("");
@@ -43,9 +42,6 @@ export function MoneyReceivedForm({ creditor, onDone, onCancel }: Props) {
       .then((r) => setAccounts(r.data.results || r.data))
       .catch(() => {});
     if (creditor) return;
-    PayablesService.members()
-      .then((r) => setMembers(r.data))
-      .catch(() => {});
     PayablesService.creditorChoices()
       .then((r) => setCreditors(r.data))
       .catch(() => {});
@@ -182,15 +178,6 @@ export function MoneyReceivedForm({ creditor, onDone, onCancel }: Props) {
             className={`${field} cursor-pointer`}
           >
             <option value="">Who gave the company money?</option>
-            {members.length > 0 && (
-              <optgroup label="Team">
-                {members.map((m) => (
-                  <option key={m.id} value={`m:${m.id}`}>
-                    {m.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
             {others.length > 0 && (
               <optgroup label="Others">
                 {others.map((c) => (

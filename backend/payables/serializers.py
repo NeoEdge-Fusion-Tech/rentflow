@@ -92,7 +92,6 @@ class FundingFieldsMixin(serializers.Serializer):
         funding = current("funding_source", FundedExpense.FUNDING_COMPANY)
         creditor = current("creditor")
         amount = Decimal(str(current("amount", 0) or 0))
-        vendor = current("vendor")
 
         if funding == FundedExpense.FUNDING_COMPANY:
             if inst is not None and inst.is_debt and services.repaid_for(inst) > 0:
@@ -106,15 +105,13 @@ class FundingFieldsMixin(serializers.Serializer):
             data["claim_status"] = FundedExpense.CLAIM_APPROVED
             return data
 
-        if funding == FundedExpense.FUNDING_CREDIT and creditor is None and vendor:
-            creditor = services.get_or_create_creditor(
-                org, vendor=vendor, created_by=user
-            )
+        # Debts are owed to an outside person (never a vendor record):
+        # someone who paid for it, or someone who supplied it on credit.
         if creditor is None:
             raise serializers.ValidationError(
                 {
                     "creditor": (
-                        "Choose the vendor that is owed."
+                        "Choose who is owed for this."
                         if funding == FundedExpense.FUNDING_CREDIT
                         else "Choose who paid for this."
                     )
@@ -122,19 +119,9 @@ class FundingFieldsMixin(serializers.Serializer):
             )
         if org is None or creditor.organization_id != org.pk:
             raise serializers.ValidationError({"creditor": "Creditor not found."})
-        if (
-            funding == FundedExpense.FUNDING_CREDIT
-            and creditor.kind != Creditor.KIND_VENDOR
-        ):
+        if creditor.kind == Creditor.KIND_VENDOR:
             raise serializers.ValidationError(
-                {"creditor": "On-credit expenses are owed to a vendor."}
-            )
-        if (
-            funding == FundedExpense.FUNDING_OTHER
-            and creditor.kind == Creditor.KIND_VENDOR
-        ):
-            raise serializers.ValidationError(
-                {"creditor": "Use “Not yet paid (on credit)” when a vendor is owed."}
+                {"creditor": "Choose an outside person, not a vendor."}
             )
 
         repaid = (

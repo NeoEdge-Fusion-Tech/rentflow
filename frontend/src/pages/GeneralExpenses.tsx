@@ -664,11 +664,6 @@ export function GeneralExpenses() {
                     creditor: formData.creditor,
                   }}
                   onChange={(f) => setFormData({ ...formData, ...f })}
-                  vendorId={
-                    formData.expense_type === "vendor" && formData.vendor
-                      ? parseInt(String(formData.vendor))
-                      : null
-                  }
                   locked={fundingLocked}
                 />
 
@@ -717,11 +712,8 @@ export function GeneralExpenses() {
                     (formData.expense_type === "vendor"
                       ? !String(formData.vendor ?? "").trim()
                       : !formData.name?.trim()) ||
-                    (formData.funding_source === "paid_by_other" &&
-                      !formData.creditor) ||
-                    (formData.funding_source === "on_credit" &&
-                      !formData.creditor &&
-                      !(formData.expense_type === "vendor" && formData.vendor))
+                    (formData.funding_source !== "company" &&
+                      !formData.creditor)
                   }
                   className="px-6 py-2.5 bg-brand-primary text-white font-bold rounded-xl hover:bg-brand-secondary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >

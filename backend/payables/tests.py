@@ -105,20 +105,33 @@ class FundingTests(PayablesTestCase):
         self.assertEqual(res.status_code, 400)
         self.assertIn("creditor", res.data)
 
-    def test_on_credit_uses_the_vendor(self):
-        exp = self.event_expense(
-            self.admin,
-            "8000",
-            expense_type="vendor",
-            vendor=self.vendor.pk,
-            funding_source="on_credit",
+    def test_on_credit_is_owed_to_an_outside_person(self):
+        cid = (
+            self.api(self.admin)
+            .post("/api/payables/creditors/choices/", {"name": "Tunde"}, format="json")
+            .data["creditor_id"]
         )
-        creditor = Creditor.objects.get(pk=exp["creditor"])
-        self.assertEqual(creditor.kind, "vendor")
-        self.assertEqual(creditor.vendor, self.vendor)
+        exp = self.event_expense(
+            self.admin, "8000", funding_source="on_credit", creditor=cid
+        )
+        self.assertEqual(Creditor.objects.get(pk=exp["creditor"]).kind, "other")
         self.assertEqual(exp["amount_outstanding"], "8000.00")
+        res = self.api(self.admin).post(
+            "/api/events/expenses/",
+            {
+                "event": self.event.pk,
+                "expense_type": "vendor",
+                "vendor": self.vendor.pk,
+                "name": "x",
+                "amount": "10",
+                "funding_source": "on_credit",
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("creditor", res.data)
 
-    def test_vendor_cannot_be_paid_by_other(self):
+    def test_vendor_cannot_be_owed(self):
         cid = (
             self.api(self.admin)
             .post(
@@ -508,3 +521,23 @@ class MoneyReceivedTests(PayablesTestCase):
         other = Organization.objects.create(name="Other", email="o@example.com")
         foreign = Creditor.objects.create(organization=other, kind="other", name="X")
         self.assertEqual(self.receive(creditor=foreign.pk).status_code, 400)
+
+
+class CreditorListTests(PayablesTestCase):
+    def test_deleted_expense_leaves_no_payable(self):
+        res = self.api(self.admin).post(
+            "/api/payables/creditors/choices/", {"name": "SS"}, format="json"
+        )
+        cid = res.data["creditor_id"]
+        exp = self.general_expense(
+            self.admin, "12000", funding_source="paid_by_other", creditor=cid
+        )
+
+        def names():
+            res = self.api(self.admin).get("/api/payables/creditors/")
+            return [r["display_name"] for r in res.data]
+
+        self.assertEqual(names(), ["SS"])
+        url = f"/api/payment/general-expenses/{exp['general_expense_id']}/"
+        self.assertEqual(self.api(self.admin).delete(url).status_code, 204)
+        self.assertEqual(names(), [])

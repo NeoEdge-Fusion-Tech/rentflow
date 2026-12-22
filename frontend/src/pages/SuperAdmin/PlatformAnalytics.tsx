@@ -533,7 +533,8 @@ export function PlatformAnalytics({
             <div>
               <h3 className="font-bold text-[var(--text-main)]">Payables</h3>
               <p className="text-xs text-[var(--text-muted)]">
-                What organizations owe team members, vendors and lenders
+                What organizations owe outside people: expenses they paid,
+                credit and loans
               </p>
             </div>
             <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
@@ -544,11 +545,11 @@ export function PlatformAnalytics({
                 hint={`${data.payables.creditors_owed} people or vendors · now`}
               />
               <Figure
-                label="Owed to people"
+                label="Paid by others"
                 rows={data.payables.owed_to_people}
               />
               <Figure
-                label="Owed to vendors"
+                label="Bought on credit"
                 rows={data.payables.owed_to_vendors}
               />
               <Figure

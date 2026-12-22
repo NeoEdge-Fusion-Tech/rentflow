@@ -57,7 +57,7 @@ export function BalanceCards({
           <p
             className={cn(
               "text-3xl font-black",
-              settled ? "text-emerald-600" : "text-[var(--text-main)]",
+              settled ? "text-emerald-600" : "text-rose-600",
             )}
           >
             <Money sym={sym} value={settled ? owed : outstanding} />

@@ -29,7 +29,6 @@ import { Events } from "./pages/Events";
 import { EventDetail } from "./pages/EventDetail";
 import { GeneralExpenses } from "./pages/GeneralExpenses";
 import { Payables } from "./pages/Payables";
-import { OwedToMe } from "./pages/OwedToMe";
 import { TaskChecklist } from "./pages/TaskChecklist";
 import { Support } from "./pages/Support";
 import { Payments } from "./pages/Payments";
@@ -575,7 +574,6 @@ function AppLayout() {
               <Route path="/events/:id" element={<EventDetail />} />
               <Route path="/general-expenses" element={<GeneralExpenses />} />
               <Route path="/payables" element={<Payables />} />
-              <Route path="/owed-to-me" element={<OwedToMe />} />
               <Route path="/analytics" element={<Analytics />} />
               <Route path="/reports" element={<Reports />} />
               <Route path="/reports/:id" element={<ReportDetail />} />

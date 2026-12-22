@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Building2, Clock, UserRound, UserPlus } from "lucide-react";
-import { PayablesService, VendorService } from "../../api";
+import { Building2, Clock, UserRound } from "lucide-react";
+import { PayablesService } from "../../api";
 import { cn } from "@/src/utils";
 import type { Creditor, FundingSource } from "../../types";
 
@@ -25,9 +25,6 @@ export interface FundingValue {
 interface Props {
   value: FundingValue;
   onChange: (next: FundingValue) => void;
-  /** The expense's own vendor, if it has one: on credit, it is the one owed. */
-  vendorId?: number | null;
-  vendorName?: string | null;
   /** Repaid in part: who is owed can no longer change. */
   locked?: boolean;
 }
@@ -47,35 +44,25 @@ const OPTIONS: {
   {
     key: "paid_by_other",
     label: "Someone else paid",
-    hint: "A team member or outside person paid. The company owes them.",
+    hint: "An outside person paid. The company owes them until it pays them back.",
     icon: UserRound,
   },
   {
     key: "on_credit",
     label: "Not yet paid",
-    hint: "Bought on credit. The company owes the vendor.",
+    hint: "Bought on credit. The company owes the person who supplied it.",
     icon: Clock,
   },
 ];
 
 /**
- * "Paid with" for an expense: company money, someone else's money (who?),
- * or on credit from a vendor. Members and vendors become creditors on the
+ * "Paid with" for an expense: company money, someone else's money, or on
+ * credit. Either way an outside person is owed; they become creditors on the
  * fly; a new outside person can be added inline.
  */
-export function FundingPicker({
-  value,
-  onChange,
-  vendorId,
-  vendorName,
-  locked,
-}: Props) {
-  const [members, setMembers] = useState<{ id: number; name: string }[]>([]);
+export function FundingPicker({ value, onChange, locked }: Props) {
   const [creditors, setCreditors] = useState<Creditor[]>([]);
-  const [vendors, setVendors] = useState<{ id: number; name: string }[]>([]);
   const [adding, setAdding] = useState(false);
-  // "Someone else paid": a team member, or a person not on the team.
-  const [who, setWho] = useState<"team" | "outside">("team");
   const [newName, setNewName] = useState("");
   const [newPhone, setNewPhone] = useState("");
   const [busy, setBusy] = useState(false);
@@ -83,29 +70,16 @@ export function FundingPicker({
 
   useEffect(() => {
     if (value.funding_source === "company") return;
-    PayablesService.members()
-      .then((r) => setMembers(r.data))
-      .catch(() => {});
     PayablesService.creditorChoices()
       .then((r) => setCreditors(r.data))
       .catch(() => {});
-    if (value.funding_source === "on_credit" && !vendorId) {
-      VendorService.getAll()
-        .then((r) =>
-          setVendors(
-            (r.data.results || r.data).map((v: any) => ({
-              id: v.vendor_id,
-              name: v.business_name,
-            })),
-          ),
-        )
-        .catch(() => {});
-    }
-  }, [value.funding_source, vendorId]);
+  }, [value.funding_source]);
 
-  const memberCreditor = (userId: number) =>
-    creditors.find((c) => c.kind === "member" && c.user === userId);
-  const others = creditors.filter((c) => c.kind === "other");
+  // The company doesn't borrow from staff, so only outside people are
+  // offered (a member recorded before still shows on its old expenses).
+  const others = creditors
+    .filter((c) => c.kind === "other" || c.creditor_id === value.creditor)
+    .filter((c) => c.kind !== "vendor");
 
   const ensure = async (data: any) => {
     setBusy(true);
@@ -126,19 +100,11 @@ export function FundingPicker({
     }
   };
 
-  // The select's value: "m:<user id>" for members, "c:<creditor id>" for others.
-  const selected = (() => {
-    const c = creditors.find((x) => x.creditor_id === value.creditor);
-    if (!c) return "";
-    return c.kind === "member" && c.user ? `m:${c.user}` : `c:${c.creditor_id}`;
-  })();
-
-  const currentWho: "team" | "outside" = selected.startsWith("c:")
-    ? "outside"
-    : "team";
-  useEffect(() => {
-    if (value.creditor && selected) setWho(currentWho);
-  }, [value.creditor, selected]);
+  const selected = others.some((c) => c.creditor_id === value.creditor)
+    ? `c:${value.creditor}`
+    : "";
+  // Nobody added yet: go straight to typing a name.
+  const showAdd = adding || (!locked && others.length === 0);
 
   const pickPerson = async (key: string) => {
     if (key === "add") {
@@ -146,12 +112,7 @@ export function FundingPicker({
       return;
     }
     if (!key) return onChange({ ...value, creditor: null });
-    const [type, raw] = key.split(":");
-    const id = parseInt(raw);
-    if (type === "c") return onChange({ ...value, creditor: id });
-    const existing = memberCreditor(id);
-    if (existing) return onChange({ ...value, creditor: existing.creditor_id });
-    await ensure({ user: id });
+    onChange({ ...value, creditor: parseInt(key.split(":")[1]) });
   };
 
   const addPerson = async () => {
@@ -208,54 +169,9 @@ export function FundingPicker({
           " Part of this has been repaid, so who is owed can't change."}
       </p>
 
-      {value.funding_source === "paid_by_other" && (
+      {value.funding_source !== "company" && (
         <div className="space-y-2">
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-soft)]">
-            {(
-              [
-                ["team", "Team member", UserRound],
-                ["outside", "Not on the team", UserPlus],
-              ] as const
-            ).map(([key, label, Icon]) => (
-              <button
-                key={key}
-                type="button"
-                disabled={locked}
-                onClick={() => {
-                  setWho(key);
-                  setAdding(key === "outside" && others.length === 0);
-                  if (key !== currentWho)
-                    onChange({ ...value, creditor: null });
-                }}
-                className={cn(
-                  "flex items-center justify-center gap-1.5 h-9 rounded-lg text-xs font-bold transition-colors disabled:opacity-50",
-                  who === key
-                    ? "bg-[var(--bg-surface)] text-[var(--text-main)] shadow-sm"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-main)]",
-                )}
-              >
-                <Icon className="w-3.5 h-3.5" /> {label}
-              </button>
-            ))}
-          </div>
-
-          {who === "team" && (
-            <select
-              value={selected.startsWith("m:") ? selected : ""}
-              disabled={busy || locked}
-              onChange={(e) => pickPerson(e.target.value)}
-              className={cn(field, "cursor-pointer")}
-            >
-              <option value="">Which team member paid?</option>
-              {members.map((m) => (
-                <option key={m.id} value={`m:${m.id}`}>
-                  {m.name}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {who === "outside" && !adding && (
+          {!showAdd && (
             <div className="flex gap-2">
               <select
                 value={selected.startsWith("c:") ? selected : ""}
@@ -282,11 +198,12 @@ export function FundingPicker({
             </div>
           )}
 
-          {who === "outside" && adding && (
+          {showAdd && (
             <div className="p-3 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-app)] space-y-2">
               <p className="text-xs text-[var(--text-muted)]">
-                Just their name. They won't be added to your team or get a
-                login.
+                {value.funding_source === "on_credit"
+                  ? "Who is owed? Just their name; they won't get an account."
+                  : "Who paid? Just their name; they won't get an account."}
               </p>
               <input
                 autoFocus
@@ -298,7 +215,11 @@ export function FundingPicker({
                     addPerson();
                   }
                 }}
-                placeholder="Name of the person who paid"
+                placeholder={
+                  value.funding_source === "on_credit"
+                    ? "Name of the person owed"
+                    : "Name of the person who paid"
+                }
                 className={field}
               />
               <input
@@ -330,35 +251,6 @@ export function FundingPicker({
           )}
         </div>
       )}
-
-      {value.funding_source === "on_credit" &&
-        (vendorId ? (
-          <p className="text-sm text-[var(--text-main)]">
-            Owed to{" "}
-            <span className="font-bold">{vendorName || "the vendor"}</span>
-          </p>
-        ) : (
-          <select
-            value={
-              creditors.find((c) => c.creditor_id === value.creditor)?.vendor ??
-              ""
-            }
-            disabled={busy || locked}
-            onChange={(e) =>
-              e.target.value
-                ? ensure({ vendor: parseInt(e.target.value) })
-                : onChange({ ...value, creditor: null })
-            }
-            className={cn(field, "cursor-pointer")}
-          >
-            <option value="">Which vendor is owed?</option>
-            {vendors.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.name}
-              </option>
-            ))}
-          </select>
-        ))}
 
       {error && <p className="text-xs font-bold text-rose-500">{error}</p>}
     </div>
