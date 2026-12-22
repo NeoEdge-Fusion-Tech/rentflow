@@ -8,10 +8,13 @@ A view opts in by setting `date_filter_fields`, a map of public name ->
   date_from  = YYYY-MM-DD   (inclusive, in the organization's time zone)
   date_to    = YYYY-MM-DD   (inclusive)
   ordering   = -created | created | -updated | updated | -paid | paid
+               | -amount | amount (when the view sets amount_filter_field)
                (default: view.default_ordering, else "-created")
+  min_amount / max_amount = bounds on view.amount_filter_field (inclusive)
 """
 
 import datetime
+from decimal import Decimal, InvalidOperation
 
 from django.db.models import F, Max, Q
 from rest_framework.filters import BaseFilterBackend
@@ -25,6 +28,13 @@ def _org_tz(request):
     from zoneinfo import ZoneInfo
 
     return ZoneInfo("UTC")
+
+
+def _parse_amount(value):
+    try:
+        return Decimal(str(value)) if value not in (None, "") else None
+    except (InvalidOperation, ValueError):
+        return None
 
 
 def _parse_date(value):
@@ -86,14 +96,28 @@ class DateRangeOrderingFilter(BaseFilterBackend):
                 if hi:
                     queryset = queryset.filter(**{f"{f}__lt": hi})
 
+        # ---- amount range
+        amount_field = getattr(view, "amount_filter_field", None)
+        if amount_field:
+            lo_amt = _parse_amount(params.get("min_amount"))
+            hi_amt = _parse_amount(params.get("max_amount"))
+            if lo_amt is not None:
+                queryset = queryset.filter(**{f"{amount_field}__gte": lo_amt})
+            if hi_amt is not None:
+                queryset = queryset.filter(**{f"{amount_field}__lte": hi_amt})
+
         # ---- ordering
         ordering = params.get("ordering") or getattr(
             view, "default_ordering", "-created"
         )
         desc = ordering.startswith("-")
         key = ordering.lstrip("-")
-        spec = fields.get(key) or fields.get("created")
         pk = queryset.model._meta.pk.name
+        if key == "amount" and amount_field:
+            expr = F(amount_field)
+            expr = expr.desc(nulls_last=True) if desc else expr.asc(nulls_last=True)
+            return queryset.order_by(expr, f"-{pk}" if desc else pk)
+        spec = fields.get(key) or fields.get("created")
         if "payments" in spec:
             path = spec["payments"]
             queryset = queryset.annotate(

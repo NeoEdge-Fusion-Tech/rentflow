@@ -3,13 +3,14 @@ across all organizations, and how much was created in a chosen date range.
 
 GET /api/users/superadmin/analytics/?start=YYYY-MM-DD&end=YYYY-MM-DD
 Both dates are inclusive. Without them the last 30 days are used; all=true
-starts from the first organization's signup.
+starts from the first organization's signup. organization=<id> limits
+everything to that organization (all=true then starts at its signup).
 """
 
 from collections import defaultdict
 from datetime import date, timedelta
 
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, DecimalField, ExpressionWrapper, F, Q, Sum
 from django.db.models.functions import TruncDate, TruncMonth
 from django.utils import timezone
 from rest_framework.permissions import BasePermission, IsAuthenticated
@@ -59,6 +60,20 @@ def _live(model):
     return qs
 
 
+def _for_org(qs, model, org_id):
+    """Limit to one organization (members for users); None = whole platform."""
+    if org_id is None:
+        return qs
+    name = model._meta.model_name
+    if name == "organization":
+        return qs.filter(pk=org_id)
+    if name == "user":
+        return qs.filter(
+            Q(organization_id=org_id) | Q(organizations__pk=org_id)
+        ).distinct()
+    return qs.filter(organization_id=org_id)
+
+
 def _in_range(qs, field, start, end):
     return qs.filter(**{f"{field}__date__gte": start, f"{field}__date__lte": end})
 
@@ -92,6 +107,141 @@ def _status_counts(qs, model):
     ]
 
 
+def _per_currency(pairs):
+    """[(symbol, amount)] -> [{symbol, total}] summed per currency."""
+    out = defaultdict(float)
+    for sym, amount in pairs:
+        out[sym or "$"] += float(amount or 0)
+    return [{"symbol": s, "total": round(t, 2)} for s, t in sorted(out.items())]
+
+
+def _sub(a, b):
+    """Per-currency a - b."""
+    totals = defaultdict(float)
+    for row in a:
+        totals[row["symbol"]] += row["total"]
+    for row in b:
+        totals[row["symbol"]] -= row["total"]
+    return [{"symbol": s, "total": round(t, 2)} for s, t in sorted(totals.items())]
+
+
+def _expense_in_range(qs, start, end):
+    """Expenses count on the day they were incurred (their date), falling
+    back to when they were recorded. Rejected claims are not costs."""
+    return qs.exclude(claim_status="rejected").filter(
+        Q(date__gte=start, date__lte=end)
+        | Q(date__isnull=True, created_at__date__gte=start, created_at__date__lte=end)
+    )
+
+
+def _finance(live, start, end, payments_in_range):
+    from events.models import ExpenseLineItem
+    from payment.models import GeneralExpense, Invoice, Quotation
+
+    sym = "organization__currency__symbol"
+    general = _expense_in_range(live(GeneralExpense), start, end)
+    project = _expense_in_range(live(ExpenseLineItem), start, end)
+    expenses = _per_currency(
+        [(r[sym], r["t"]) for r in general.values(sym).annotate(t=Sum("amount"))]
+        + [(r[sym], r["t"]) for r in project.values(sym).annotate(t=Sum("amount"))]
+    )
+    received = _money(payments_in_range, "amount")
+
+    # Money clients still owe, as of now.
+    open_invoices = live(Invoice).filter(status__in=["issued", "partially_paid"])
+    balance = ExpressionWrapper(
+        F("total_amount") - F("amount_paid"),
+        output_field=DecimalField(max_digits=20, decimal_places=2),
+    )
+    receivable = _money(open_invoices.annotate(bal=balance), "bal")
+    overdue_qs = open_invoices.filter(due_date__lt=timezone.now())
+    overdue = _money(overdue_qs.annotate(bal=balance), "bal")
+
+    # How many quotations sent in the range were won.
+    sent = (
+        live(Quotation)
+        .filter(created_at__date__gte=start, created_at__date__lte=end)
+        .exclude(status__in=["draft", "cancelled"])
+    )
+    n_sent = sent.count()
+    n_won = sent.filter(status__in=["accepted", "converted"]).count()
+
+    return {
+        "payments_received": received,
+        "expenses": expenses,
+        "general_expenses": _money(general, "amount"),
+        "project_expenses": _money(project, "amount"),
+        "net_cash": _sub(received, expenses),
+        "receivable": receivable,
+        "overdue": overdue,
+        "overdue_invoices": overdue_qs.count(),
+        "open_invoices": open_invoices.count(),
+        "quotations_sent": n_sent,
+        "quotations_won": n_won,
+        "quotation_win_rate": round(n_won / n_sent * 100) if n_sent else None,
+    }
+
+
+def _payables(orgs, start, end):
+    """What the organizations owe (expenses paid by others, bought on credit,
+    money lent to them), repaid and still open."""
+    from payables import services
+    from payables.models import Creditor, FundedExpense, MoneyReceived, Repayment
+
+    outstanding, to_people, to_vendors, lent = [], [], [], []
+    pending_amount, creditors_owed, pending_claims = [], 0, 0
+    # Only organizations that have ever owed anyone need the full check.
+    owing = orgs.filter(pk__in=Creditor.objects.values("organization_id"))
+    for org in owing.select_related("currency"):
+        sym = org.currency.symbol if org.currency_id else "$"
+        owed_by_creditor = defaultdict(float)
+        for item in services.debts(
+            org, statuses=(FundedExpense.CLAIM_APPROVED, FundedExpense.CLAIM_PENDING)
+        ):
+            e = item["expense"]
+            if e.claim_status == FundedExpense.CLAIM_PENDING:
+                pending_claims += 1
+                pending_amount.append((sym, e.amount))
+                continue
+            left = item["outstanding"]
+            if left <= 0:
+                continue
+            outstanding.append((sym, left))
+            owed_by_creditor[e.creditor_id] += float(left)
+            if item["kind"] == "received":
+                lent.append((sym, left))
+            elif e.funding_source == FundedExpense.FUNDING_CREDIT:
+                to_vendors.append((sym, left))
+            else:
+                to_people.append((sym, left))
+        creditors_owed += len(owed_by_creditor)
+
+    org_ids = orgs.values("pk")
+    repaid = Repayment.objects.filter(
+        organization__in=org_ids, date__gte=start, date__lte=end
+    )
+    received = MoneyReceived.objects.filter(
+        organization__in=org_ids, date__gte=start, date__lte=end
+    )
+    sym = "organization__currency__symbol"
+    return {
+        "outstanding": _per_currency(outstanding),
+        "owed_to_people": _per_currency(to_people),
+        "owed_to_vendors": _per_currency(to_vendors),
+        "money_received_owed": _per_currency(lent),
+        "creditors_owed": creditors_owed,
+        "pending_claims": pending_claims,
+        "pending_amount": _per_currency(pending_amount),
+        "repaid_in_range": _per_currency(
+            (r[sym], r["t"]) for r in repaid.values(sym).annotate(t=Sum("amount"))
+        ),
+        "repayments_in_range": repaid.count(),
+        "money_received_in_range": _per_currency(
+            (r[sym], r["t"]) for r in received.values(sym).annotate(t=Sum("amount"))
+        ),
+    }
+
+
 class SuperAdminAnalyticsAPIView(APIView):
     permission_classes = [IsAuthenticated, IsSuperuser]
 
@@ -104,10 +254,23 @@ class SuperAdminAnalyticsAPIView(APIView):
         from users.models import Organization
 
         today = timezone.localdate()
+        org_id = request.query_params.get("organization")
+        org = None
+        if org_id:
+            org = Organization.objects.filter(pk=org_id).first()
+            if org is None:
+                return Response({"error": "Organization not found."}, status=404)
+            org_id = org.pk
+        else:
+            org_id = None
+
+        def live(model):
+            return _for_org(_live(model), model, org_id)
+
         end = _parse(request.query_params.get("end")) or today
         start = _parse(request.query_params.get("start")) or end - timedelta(days=29)
         if request.query_params.get("all") == "true":
-            first = _live(Organization).order_by("created_at").first()
+            first = org or _live(Organization).order_by("created_at").first()
             start = timezone.localdate(first.created_at) if first else end
         if start > end:
             start, end = end, start
@@ -119,17 +282,20 @@ class SuperAdminAnalyticsAPIView(APIView):
         models = _models()
         metrics = []
         for key, (label, model) in models.items():
+            if org_id is not None and key == "organizations":
+                continue
             field = _date_field(model)
-            qs = _live(model)
-            metrics.append(
-                {
-                    "key": key,
-                    "label": label,
-                    "total": qs.count(),
-                    "in_range": _in_range(qs, field, start, end).count(),
-                    "previous": _in_range(qs, field, prev_start, prev_end).count(),
-                }
+
+            def span(a, b):
+                return Q(**{f"{field}__date__gte": a, f"{field}__date__lte": b})
+
+            # One query: the total, this period and the period before.
+            counts = live(model).aggregate(
+                total=Count("pk", distinct=True),
+                in_range=Count("pk", filter=span(start, end), distinct=True),
+                previous=Count("pk", filter=span(prev_start, prev_end), distinct=True),
             )
+            metrics.append({"key": key, "label": label, **counts})
 
         # New records over time: daily for up to two months, else monthly.
         monthly = days > 62
@@ -139,7 +305,7 @@ class SuperAdminAnalyticsAPIView(APIView):
             model = models[key][1]
             field = _date_field(model)
             rows = (
-                _in_range(_live(model), field, start, end)
+                _in_range(live(model), field, start, end)
                 .annotate(b=trunc(field))
                 .values("b")
                 .annotate(n=Count("pk"))
@@ -163,12 +329,15 @@ class SuperAdminAnalyticsAPIView(APIView):
             else:
                 cursor += timedelta(days=1)
 
-        invoices = _in_range(_live(Invoice), "created_at", start, end)
-        quotations = _in_range(_live(Quotation), "created_at", start, end)
-        projects = _in_range(_live(Event), "created_at", start, end)
-        bookings = _in_range(_live(Booking), "created_at", start, end)
+        invoices = _in_range(live(Invoice), "created_at", start, end)
+        quotations = _in_range(live(Quotation), "created_at", start, end)
+        projects = _in_range(live(Event), "created_at", start, end)
+        bookings = _in_range(live(Booking), "created_at", start, end)
         payments = _in_range(
-            Payment.objects.filter(status="completed"), "payment_date", start, end
+            _for_org(Payment.objects.filter(status="completed"), Payment, org_id),
+            "payment_date",
+            start,
+            end,
         )
 
         # Organizations with the most activity in the range.
@@ -180,7 +349,9 @@ class SuperAdminAnalyticsAPIView(APIView):
                 }
             )
 
-        top = _live(Organization).annotate(
+        # Only for the whole platform; one organization has nothing to rank.
+        orgs = _live(Organization).none() if org_id else _live(Organization)
+        top = orgs.annotate(
             n_invoices=Count("invoices", filter=created("invoices"), distinct=True),
             n_quotations=Count(
                 "quotations", filter=created("quotations"), distinct=True
@@ -210,6 +381,7 @@ class SuperAdminAnalyticsAPIView(APIView):
 
         return Response(
             {
+                "organization": {"id": org.pk, "name": org.name} if org else None,
                 "range": {
                     "start": start.isoformat(),
                     "end": end.isoformat(),
@@ -231,6 +403,8 @@ class SuperAdminAnalyticsAPIView(APIView):
                     "quoted": _money(quotations, "total_amount"),
                     "payments_received": _money(payments, "amount"),
                 },
+                "finance": _finance(live, start, end, payments),
+                "payables": _payables(live(Organization), start, end),
                 "top_organizations": top_orgs,
             }
         )

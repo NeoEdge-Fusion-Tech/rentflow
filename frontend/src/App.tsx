@@ -47,6 +47,7 @@ import { PendingVendorReviewsBanner } from "./components/VendorReviews";
 import { Dashboard as SuperAdminDashboard } from "./pages/SuperAdmin/Dashboard";
 import { Bookings as SuperAdminBookings } from "./pages/SuperAdmin/Bookings";
 import { Invoices as SuperAdminInvoices } from "./pages/SuperAdmin/Invoices";
+import { Quotations as SuperAdminQuotations } from "./pages/SuperAdmin/Quotations";
 import { Subscriptions as SuperAdminSubscriptions } from "./pages/SuperAdmin/Subscriptions";
 import { SubscriptionPlans as SuperAdminSubscriptionPlans } from "./pages/SuperAdmin/SubscriptionPlans";
 import { GlobalConfig } from "./pages/SuperAdmin/GlobalConfig";
@@ -615,6 +616,10 @@ function AppLayout() {
               <Route
                 path="/superadmin/invoices"
                 element={<SuperAdminInvoices />}
+              />
+              <Route
+                path="/superadmin/quotations"
+                element={<SuperAdminQuotations />}
               />
               <Route
                 path="/superadmin/subscriptions"

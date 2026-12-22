@@ -148,6 +148,55 @@ const fmtDate = (s: string) =>
     year: "numeric",
   });
 
+type Amounts = { symbol: string; total: number }[];
+
+/** One amount per currency; organizations bill in their own currency. */
+function Amount({ rows, tone }: { rows?: Amounts; tone?: string }) {
+  const cls = cn("font-black", tone || "text-[var(--text-main)]");
+  if (!rows || rows.length === 0) return <p className={cls}>0</p>;
+  return (
+    <>
+      {rows.map((r) => (
+        <p key={r.symbol} className={cls}>
+          {r.total < 0 ? "−" : ""}
+          {r.symbol}
+          {Math.abs(r.total).toLocaleString(undefined, {
+            maximumFractionDigits: 0,
+          })}
+        </p>
+      ))}
+    </>
+  );
+}
+
+function Figure({
+  label,
+  rows,
+  hint,
+  tone,
+  children,
+}: {
+  label: string;
+  rows?: Amounts;
+  hint?: string;
+  tone?: string;
+  children?: any;
+}) {
+  return (
+    <div className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-soft)]">
+      <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+        {label}
+      </p>
+      <div className="mt-1 text-base">
+        {children ?? <Amount rows={rows} tone={tone} />}
+      </div>
+      {hint && (
+        <p className="text-[11px] text-[var(--text-muted)] mt-0.5">{hint}</p>
+      )}
+    </div>
+  );
+}
+
 function Change({ now, before }: { now: number; before: number }) {
   if (!before && !now) return null;
   if (!before)
@@ -174,7 +223,12 @@ function Change({ now, before }: { now: number; before: number }) {
  * organizations, what was created in the range, and how that compares with
  * the period just before.
  */
-export function PlatformAnalytics() {
+export function PlatformAnalytics({
+  organizationId,
+}: {
+  /** Limit everything to one organization. */
+  organizationId?: number | string;
+} = {}) {
   const [preset, setPreset] = useState<Preset>("30d");
   const [custom, setCustom] = useState(() => presetRange("30d"));
   const [data, setData] = useState<any>(null);
@@ -182,8 +236,11 @@ export function PlatformAnalytics() {
   const [error, setError] = useState<string | null>(null);
 
   const params = useMemo(
-    () => (preset === "custom" ? custom : presetRange(preset)),
-    [preset, custom],
+    () => ({
+      ...(preset === "custom" ? custom : presetRange(preset)),
+      ...(organizationId ? { organization: String(organizationId) } : {}),
+    }),
+    [preset, custom, organizationId],
   );
 
   useEffect(() => {
@@ -207,7 +264,7 @@ export function PlatformAnalytics() {
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-[var(--text-main)]">
-            Platform analytics
+            {organizationId ? "Analytics" : "Platform analytics"}
           </h2>
           <p className="text-sm text-[var(--text-muted)]">
             {data
@@ -216,7 +273,9 @@ export function PlatformAnalytics() {
                     ? ""
                     : ` · compared with the ${data.range.days} days before`
                 }`
-              : "Across all organizations"}
+              : organizationId
+                ? "This organization's activity"
+                : "Across all organizations"}
           </p>
         </div>
         <div className="flex flex-col items-start lg:items-end gap-2">
@@ -281,39 +340,43 @@ export function PlatformAnalytics() {
           loading && "opacity-50",
         )}
       >
-        {CARDS.map(({ key, icon: Icon, tone }) => {
-          const m = metrics[key];
-          return (
-            <div
-              key={key}
-              className="p-4 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-soft)]"
-            >
-              <div className="flex items-center justify-between">
-                <div className={cn("p-2 rounded-xl", tone)}>
-                  <Icon className="w-4 h-4" />
+        {CARDS.filter((c) => !organizationId || c.key !== "organizations").map(
+          ({ key, icon: Icon, tone }) => {
+            const m = metrics[key];
+            return (
+              <div
+                key={key}
+                className="p-4 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-soft)]"
+              >
+                <div className="flex items-center justify-between">
+                  <div className={cn("p-2 rounded-xl", tone)}>
+                    <Icon className="w-4 h-4" />
+                  </div>
+                  {m && !isAll && (
+                    <Change now={m.in_range} before={m.previous} />
+                  )}
                 </div>
-                {m && !isAll && <Change now={m.in_range} before={m.previous} />}
+                <p className="mt-3 text-xs font-medium text-[var(--text-muted)]">
+                  {m?.label || key}
+                </p>
+                <p className="text-2xl font-black text-[var(--text-main)]">
+                  {m ? (isAll ? m.total : m.in_range).toLocaleString() : "–"}
+                  {!isAll && (
+                    <span className="ml-1 text-xs font-bold text-[var(--text-muted)]">
+                      new
+                    </span>
+                  )}
+                </p>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {m ? `${m.total.toLocaleString()} in total` : ""}
+                  {key === "inventory" && units
+                    ? ` · ${units.total.toLocaleString()} units`
+                    : ""}
+                </p>
               </div>
-              <p className="mt-3 text-xs font-medium text-[var(--text-muted)]">
-                {m?.label || key}
-              </p>
-              <p className="text-2xl font-black text-[var(--text-main)]">
-                {m ? (isAll ? m.total : m.in_range).toLocaleString() : "–"}
-                {!isAll && (
-                  <span className="ml-1 text-xs font-bold text-[var(--text-muted)]">
-                    new
-                  </span>
-                )}
-              </p>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                {m ? `${m.total.toLocaleString()} in total` : ""}
-                {key === "inventory" && units
-                  ? ` · ${units.total.toLocaleString()} units`
-                  : ""}
-              </p>
-            </div>
-          );
-        })}
+            );
+          },
+        )}
       </div>
 
       {data && (
@@ -412,6 +475,108 @@ export function PlatformAnalytics() {
         </div>
       )}
 
+      {data?.finance && data?.payables && (
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+          <div className="p-5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-soft)] space-y-3">
+            <div>
+              <h3 className="font-bold text-[var(--text-main)]">Money</h3>
+              <p className="text-xs text-[var(--text-muted)]">
+                Cash in and out in this period; what clients owe right now
+              </p>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+              <Figure
+                label="Received"
+                rows={data.finance.payments_received}
+                tone="text-emerald-600"
+              />
+              <Figure
+                label="Expenses"
+                rows={data.finance.expenses}
+                tone="text-rose-500"
+              />
+              <Figure label="Net cash" rows={data.finance.net_cash} />
+              <Figure
+                label="General expenses"
+                rows={data.finance.general_expenses}
+              />
+              <Figure
+                label="Project expenses"
+                rows={data.finance.project_expenses}
+              />
+              <Figure label="Invoiced" rows={data.money.invoiced} />
+              <Figure
+                label="Owed by clients"
+                rows={data.finance.receivable}
+                hint={`${data.finance.open_invoices} open invoices · now`}
+              />
+              <Figure
+                label="Overdue"
+                rows={data.finance.overdue}
+                tone="text-rose-500"
+                hint={`${data.finance.overdue_invoices} invoices past due`}
+              />
+              <Figure
+                label="Quotation win rate"
+                hint={`${data.finance.quotations_won} of ${data.finance.quotations_sent} sent`}
+              >
+                <p className="font-black text-[var(--text-main)]">
+                  {data.finance.quotation_win_rate === null
+                    ? "–"
+                    : `${data.finance.quotation_win_rate}%`}
+                </p>
+              </Figure>
+            </div>
+          </div>
+
+          <div className="p-5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-soft)] space-y-3">
+            <div>
+              <h3 className="font-bold text-[var(--text-main)]">Payables</h3>
+              <p className="text-xs text-[var(--text-muted)]">
+                What organizations owe team members, vendors and lenders
+              </p>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+              <Figure
+                label="Still owed"
+                rows={data.payables.outstanding}
+                tone="text-brand-primary"
+                hint={`${data.payables.creditors_owed} people or vendors · now`}
+              />
+              <Figure
+                label="Owed to people"
+                rows={data.payables.owed_to_people}
+              />
+              <Figure
+                label="Owed to vendors"
+                rows={data.payables.owed_to_vendors}
+              />
+              <Figure
+                label="Loans still owed"
+                rows={data.payables.money_received_owed}
+              />
+              <Figure
+                label="Repaid"
+                rows={data.payables.repaid_in_range}
+                tone="text-emerald-600"
+                hint={`${data.payables.repayments_in_range} repayments in period`}
+              />
+              <Figure
+                label="Money received"
+                rows={data.payables.money_received_in_range}
+                hint="Lent or advanced in period"
+              />
+              <Figure
+                label="Claims awaiting approval"
+                rows={data.payables.pending_amount}
+                tone="text-amber-600"
+                hint={`${data.payables.pending_claims} claims · now`}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
       {data && (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
           {(
@@ -464,7 +629,7 @@ export function PlatformAnalytics() {
         </div>
       )}
 
-      {data && (
+      {data && !organizationId && (
         <div className="p-5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-soft)]">
           <h3 className="font-bold text-[var(--text-main)]">
             Most active organizations

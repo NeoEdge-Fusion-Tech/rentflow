@@ -70,3 +70,83 @@ class SuperAdminAnalyticsTests(TestCase):
         m = {x["key"]: x for x in res.data["metrics"]}
         self.assertEqual(res.data["range"]["start"], timezone.localdate().isoformat())
         self.assertEqual(m["projects"]["in_range"], 1)
+
+    def test_one_organization(self):
+        other = Organization.objects.create(name="Other", email="x@example.com")
+        Client.objects.create(organization=other, first_name="Z")
+        Event.objects.create(organization=other, name="Party")
+        res = self.get(self.root, organization=self.org.pk)
+        self.assertEqual(res.status_code, 200, res.data)
+        m = {x["key"]: x for x in res.data["metrics"]}
+        self.assertNotIn("organizations", m)
+        self.assertEqual(m["clients"]["total"], 2)
+        self.assertEqual(m["projects"]["total"], 1)
+        self.assertEqual(m["users"]["total"], 1)
+        self.assertEqual(res.data["top_organizations"], [])
+        self.assertEqual(res.data["organization"]["name"], "Org")
+        res = self.get(self.root, organization=self.org.pk, all="true")
+        self.assertEqual(
+            res.data["range"]["start"],
+            timezone.localdate(self.org.created_at).isoformat(),
+        )
+        self.assertEqual(self.get(self.root, organization=99999).status_code, 404)
+
+    def test_finance_and_payables(self):
+        from payables.models import (
+            Creditor,
+            MoneyReceived,
+            Repayment,
+            RepaymentAllocation,
+        )
+        from payment.models import GeneralExpense
+
+        today = timezone.localdate()
+        GeneralExpense.objects.create(
+            organization=self.org,
+            expense_type="item",
+            name="Fuel",
+            amount=300,
+            date=today,
+        )
+        GeneralExpense.objects.create(
+            organization=self.org,
+            expense_type="item",
+            name="Rejected",
+            amount=999,
+            date=today,
+            funding_source="paid_by_other",
+            claim_status="rejected",
+            creditor=Creditor.objects.create(
+                organization=self.org, kind="other", name="Q"
+            ),
+        )
+        lender = Creditor.objects.create(
+            organization=self.org, kind="other", name="Uncle"
+        )
+        loan = MoneyReceived.objects.create(
+            organization=self.org, creditor=lender, amount=1000, date=today
+        )
+        rep = Repayment.objects.create(
+            organization=self.org, creditor=lender, amount=400, date=today
+        )
+        RepaymentAllocation.objects.create(
+            repayment=rep, money_received=loan, amount=400
+        )
+
+        d = self.get(self.root, organization=self.org.pk).data
+
+        def total(rows):
+            return sum(r["total"] for r in rows)
+
+        self.assertEqual(total(d["finance"]["expenses"]), 300)
+        self.assertEqual(total(d["finance"]["net_cash"]), -300)
+        p = d["payables"]
+        self.assertEqual(total(p["outstanding"]), 600)
+        self.assertEqual(total(p["money_received_owed"]), 600)
+        self.assertEqual(total(p["repaid_in_range"]), 400)
+        self.assertEqual(total(p["money_received_in_range"]), 1000)
+        self.assertEqual(p["creditors_owed"], 1)
+        # The platform view adds up every organization.
+        self.assertEqual(
+            total(self.get(self.root).data["payables"]["outstanding"]), 600
+        )

@@ -139,11 +139,28 @@ class SubscriptionPaymentViewSet(viewsets.ModelViewSet):
     queryset = SubscriptionPayment.objects.all()
     serializer_class = SubscriptionPaymentSerializer
     permission_classes = [IsAuthenticated]
+    pagination_class = StandardResultsSetPagination
+    filter_backends = [
+        django_filters.DjangoFilterBackend,
+        filters.SearchFilter,
+        DateRangeOrderingFilter,
+    ]
+    date_filter_fields = {
+        "created": {"field": "payment_date"},
+        "updated": {"field": "updated_at"},
+    }
+    filterset_fields = ["status"]
+    amount_filter_field = "amount"
+    search_fields = ["reference", "organization__name", "notes"]
 
     def get_queryset(self):
         user = self.request.user
         if user.is_superuser:
-            return SubscriptionPayment.objects.all().order_by("-payment_date")
+            qs = SubscriptionPayment.objects.select_related(
+                "organization", "subscription"
+            )
+            org_id = self.request.query_params.get("organization")
+            return qs.filter(organization_id=org_id) if org_id else qs
         if hasattr(user, "organization") and user.organization:
             return SubscriptionPayment.objects.filter(
                 organization=user.organization
@@ -273,9 +290,12 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         "paid": {"payments": "recorded_payments"},
     }
     filterset_fields = ["booking", "client", "status"]
-    # Search by number, title, client, linked booking or line items.
+    amount_filter_field = "total_amount"
+    # Search by number, title, client, linked booking, line items or (for
+    # super admins) organization.
     search_fields = [
         "invoice_number",
+        "organization__name",
         "title",
         "client__business_name",
         "client__first_name",
@@ -762,9 +782,12 @@ class QuotationViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         "updated": {"field": "updated_at"},
     }
     filterset_fields = ["client", "status"]
-    # Search by number, title, client, linked booking or line items.
+    amount_filter_field = "total_amount"
+    # Search by number, title, client, linked booking, line items or (for
+    # super admins) organization.
     search_fields = [
         "quotation_number",
+        "organization__name",
         "title",
         "client__business_name",
         "client__first_name",

@@ -2,11 +2,16 @@ import React, { useState, useEffect } from "react";
 import { CreditCard, Search, ArrowUpRight, ArrowDownRight } from "lucide-react";
 import { api } from "@/src/api";
 import { useNotification } from "@/src/context/NotificationContext";
-import { format } from "date-fns";
+import {
+  GlobalList,
+  OrgCell,
+  StatusPill,
+  money,
+  shortDate,
+} from "./GlobalList";
 
 export function Subscriptions() {
   const [subscriptions, setSubscriptions] = useState<any[]>([]);
-  const [payments, setPayments] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const { showNotification } = useNotification();
   const [searchTerm, setSearchTerm] = useState("");
@@ -17,11 +22,6 @@ export function Subscriptions() {
 
   const fetchData = async () => {
     try {
-      // In a real app we'd have dedicated endpoints for super admin to get all subscriptions.
-      // Assuming we have `/payment/subscription-payments/` which returns all for admin.
-      const res = await api.get("/payment/subscription-payments/");
-      setPayments(res.data.results || res.data);
-
       // Fetch organizations to see their plans
       const orgRes = await api.get("/users/organizations/");
       setSubscriptions(orgRes.data.results || orgRes.data);
@@ -61,7 +61,7 @@ export function Subscriptions() {
         />
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+      <div className="grid grid-cols-1 gap-8">
         <div className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-soft)] shadow-sm overflow-hidden">
           <div className="p-4 border-b border-[var(--border-soft)]">
             <h2 className="font-bold text-[var(--text-main)]">
@@ -151,91 +151,72 @@ export function Subscriptions() {
             )}
           </div>
         </div>
+      </div>
 
-        <div className="bg-[var(--bg-surface)] rounded-xl border border-[var(--border-soft)] shadow-sm overflow-hidden">
-          <div className="p-4 border-b border-[var(--border-soft)]">
-            <h2 className="font-bold text-[var(--text-main)]">
-              Recent Subscription Payments
-            </h2>
-          </div>
-          <div className="hidden md:block overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-[var(--bg-app)] text-[var(--text-muted)] uppercase">
-                <tr>
-                  <th className="px-4 py-3 font-medium">Date</th>
-                  <th className="px-4 py-3 font-medium">Org ID</th>
-                  <th className="px-4 py-3 font-medium">Amount</th>
-                  <th className="px-4 py-3 font-medium">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-soft)]">
-                {payments.map((payment) => (
-                  <tr key={payment.id} className="hover:bg-[var(--bg-app)]">
-                    <td className="px-4 py-3 text-[var(--text-muted)]">
-                      {payment.created_at
-                        ? format(new Date(payment.created_at), "MMM d, yyyy")
-                        : "-"}
-                    </td>
-                    <td className="px-4 py-3 text-[var(--text-main)]">
-                      {payment.organization}
-                    </td>
-                    <td className="px-4 py-3 font-medium">{payment.amount}</td>
-                    <td className="px-4 py-3">
-                      <span className="px-2 py-1 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-500">
-                        {payment.status}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-                {payments.length === 0 && (
-                  <tr>
-                    <td
-                      colSpan={4}
-                      className="px-4 py-8 text-center text-[var(--text-muted)]"
-                    >
-                      No recent payments
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Mobile card list */}
-          <div className="md:hidden divide-y divide-[var(--border-subtle)]">
-            {payments.length === 0 ? (
-              <div className="p-8 text-center text-[var(--text-muted)]">
-                No recent payments
-              </div>
-            ) : (
-              payments.map((payment) => (
-                <div
-                  key={payment.id}
-                  className="p-4 hover:bg-[var(--bg-app)] transition-colors flex items-center justify-between gap-3"
-                >
-                  <div>
-                    <p className="font-medium text-[var(--text-main)] text-sm">
-                      {payment.organization}
-                    </p>
-                    <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                      {payment.created_at
-                        ? format(new Date(payment.created_at), "MMM d, yyyy")
-                        : "-"}
-                    </p>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <p className="font-medium text-[var(--text-main)] text-sm">
-                      {payment.amount}
-                    </p>
-                    <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/10 text-emerald-500 mt-1">
-                      {payment.status}
-                    </span>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
+      <div className="mt-10">
+        <GlobalList
+          title="Subscription payments"
+          subtitle="What organizations have paid for their plans"
+          fetch={(params) =>
+            api.request({
+              method: "get",
+              url: "/payment/subscription-payments/",
+              params,
+            })
+          }
+          rowKey={(r) => r.subscription_payment_id}
+          searchPlaceholder="Organization, reference or note…"
+          statusOptions={[
+            { value: "successful", label: "Successful" },
+            { value: "pending", label: "Pending" },
+            { value: "failed", label: "Failed" },
+          ]}
+          dateFields={[
+            { value: "created", label: "Payment date" },
+            { value: "updated", label: "Last updated" },
+          ]}
+          columns={[
+            {
+              label: "Date",
+              className: "whitespace-nowrap",
+              render: (r) => (
+                <span className="text-[var(--text-muted)]">
+                  {shortDate(r.payment_date || r.created_at)}
+                </span>
+              ),
+            },
+            { label: "Organization", render: (r) => <OrgCell row={r} /> },
+            {
+              label: "Plan",
+              render: (r) => (
+                <span className="capitalize text-[var(--text-main)]">
+                  {r.plan_name || "—"}
+                </span>
+              ),
+            },
+            {
+              label: "Reference",
+              render: (r) => (
+                <span className="font-mono text-xs text-[var(--text-muted)]">
+                  {r.reference || "—"}
+                </span>
+              ),
+            },
+            {
+              label: "Amount",
+              className: "text-right whitespace-nowrap",
+              render: (r) => (
+                <span className="font-bold text-[var(--text-main)]">
+                  {r.currency} {money("", r.amount)}
+                </span>
+              ),
+            },
+            {
+              label: "Status",
+              render: (r) => <StatusPill status={r.status} />,
+            },
+          ]}
+        />
       </div>
     </div>
   );

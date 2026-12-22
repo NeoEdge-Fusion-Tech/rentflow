@@ -430,9 +430,12 @@ class BookingViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         "paid": {"payments": "payments"},
     }
     filterset_class = BookingFilter
-    # Search by ID, title, client, contact, venue or booked product.
+    amount_filter_field = "total_amount"
+    # Search by ID, title, client, contact, venue, booked product or (for
+    # super admins) organization.
     search_fields = [
         "booking_id",
+        "organization__name",
         "booking_title",
         "event_location",
         "contact_name",

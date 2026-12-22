@@ -733,8 +733,14 @@ export const OrganizationMembershipService = {
 export const SuperAdminService = {
   // Stats
   getStats: () => api.get("/users/superadmin/stats/"),
-  /** Platform counts for a date range: { start, end } (inclusive) or { all: "true" }. */
-  getAnalytics: (params: { start?: string; end?: string; all?: string }) =>
+  /** Platform counts for a date range: { start, end } (inclusive) or
+   * { all: "true" }; organization limits them to one organization. */
+  getAnalytics: (params: {
+    start?: string;
+    end?: string;
+    all?: string;
+    organization?: string;
+  }) =>
     api.request({
       method: "get",
       url: "/users/superadmin/analytics/",

@@ -118,6 +118,10 @@ class SubscriptionPaymentSerializer(serializers.ModelSerializer):
     organization_name = serializers.CharField(
         source="organization.name", read_only=True
     )
+    organization_id = serializers.IntegerField(read_only=True)
+    plan_name = serializers.CharField(
+        source="subscription.plan_name", read_only=True, default=None
+    )
 
     class Meta:
         model = SubscriptionPayment
@@ -142,6 +146,7 @@ class InvoiceLineItemSerializer(serializers.ModelSerializer):
 
 
 class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
+    organization_id = serializers.IntegerField(read_only=True)
     invoice_number = serializers.CharField(
         required=False, allow_blank=True, allow_null=True
     )
@@ -190,6 +195,7 @@ class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "notes",
             "line_items",
             "organization_name",
+            "organization_id",
             "organization_logo",
             "recorded_payments",
         ]
@@ -392,6 +398,7 @@ class QuotationLineItemSerializer(serializers.ModelSerializer):
 
 
 class QuotationSerializer(TenantSerializerMixin, serializers.ModelSerializer):
+    organization_id = serializers.IntegerField(read_only=True)
     quotation_number = serializers.CharField(
         required=False, allow_blank=True, allow_null=True
     )
@@ -432,6 +439,7 @@ class QuotationSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "notes",
             "line_items",
             "organization_name",
+            "organization_id",
             "organization_logo",
             "converted_invoice",
             "converted_at",

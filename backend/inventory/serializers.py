@@ -668,6 +668,11 @@ class ProductAvailabilitySerializer(serializers.Serializer):
 
 
 class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
+    organization_id = serializers.IntegerField(read_only=True)
+    # The organization's currency, for lists that span organizations.
+    currency_symbol = serializers.CharField(
+        source="organization.currency.symbol", read_only=True, default=None
+    )
     items = BookingItemSerializer(many=True, required=False)
     client_name = serializers.SerializerMethodField()
     created_by_name = serializers.SerializerMethodField()
@@ -759,6 +764,8 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "discount_percentage",
             "items",
             "organization_name",
+            "organization_id",
+            "currency_symbol",
             "created_by_name",
             "updated_by_name",
             "has_invoice",

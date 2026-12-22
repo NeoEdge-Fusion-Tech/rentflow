@@ -9,9 +9,27 @@ export const fmtMoney = (sym: string, v: string | number | null | undefined) =>
     maximumFractionDigits: 2,
   })}`;
 
+/** An amount that respects "hide revenue", without its own eye toggle on
+ * every figure (the toggle lives in one place, not on each number). */
 export function Money({ sym, value }: { sym: string; value: any }) {
-  return <RevenueDisplay amount={fmtMoney(sym, value)} />;
+  return (
+    <RevenueDisplay
+      amount={fmtMoney(sym, value)}
+      hideToggle
+      className="inline-flex"
+    />
+  );
 }
+
+/** 2026-12-22 -> 22 Dec 2026 */
+export const niceDate = (v?: string | null) =>
+  v
+    ? new Date(`${v.slice(0, 10)}T00:00:00`).toLocaleDateString(undefined, {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      })
+    : "";
 
 export function BalanceCards({
   sym,
@@ -26,27 +44,47 @@ export function BalanceCards({
   outstanding: string;
   pending: string;
 }) {
-  const cards = [
-    { label: "Owed in total", value: owed, tone: "text-[var(--text-main)]" },
-    { label: "Repaid", value: repaid, tone: "text-emerald-600" },
-    { label: "Still owed", value: outstanding, tone: "text-brand-primary" },
-    { label: "Awaiting approval", value: pending, tone: "text-amber-600" },
-  ];
+  const total = Number(owed) || 0;
+  const pct = total > 0 ? Math.min(100, (Number(repaid) / total) * 100) : 0;
+  const settled = total > 0 && Number(outstanding) <= 0;
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-      {cards.map((c) => (
-        <div
-          key={c.label}
-          className="p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-soft)]"
-        >
-          <p className="text-[10px] font-black uppercase tracking-widest text-[var(--text-muted)]">
-            {c.label}
+    <div className="p-4 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-soft)] space-y-3">
+      <div className="flex items-end justify-between gap-3">
+        <div>
+          <p className="text-xs font-bold text-[var(--text-muted)]">
+            {settled ? "All paid back" : "Still owed"}
           </p>
-          <p className={cn("text-lg font-black mt-1", c.tone)}>
-            <Money sym={sym} value={c.value} />
+          <p
+            className={cn(
+              "text-3xl font-black",
+              settled ? "text-emerald-600" : "text-[var(--text-main)]",
+            )}
+          >
+            <Money sym={sym} value={settled ? owed : outstanding} />
           </p>
         </div>
-      ))}
+        {Number(pending) > 0 && (
+          <span className="px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-700 text-xs font-bold">
+            + {fmtMoney(sym, pending)} awaiting approval
+          </span>
+        )}
+      </div>
+      {total > 0 && (
+        <div className="space-y-1.5">
+          <div className="h-2 rounded-full bg-[var(--border-soft)] overflow-hidden">
+            <div
+              className="h-full rounded-full bg-emerald-500 transition-all"
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+          <p className="text-xs text-[var(--text-muted)]">
+            <span className="font-bold text-emerald-600">
+              <Money sym={sym} value={repaid} />
+            </span>{" "}
+            repaid of <Money sym={sym} value={owed} />
+          </p>
+        </div>
+      )}
     </div>
   );
 }
@@ -82,7 +120,7 @@ export function DebtStatusBadge({
     >
       {status === "closed" && <CheckCircle2 className="w-3 h-3" />}
       {s.text}
-      {status === "closed" && closedOn ? ` ${closedOn}` : ""}
+      {status === "closed" && closedOn ? ` ${niceDate(closedOn)}` : ""}
       {note ? `: ${note}` : ""}
     </span>
   );
@@ -134,7 +172,7 @@ export function DebtList({
                 {d.name}
               </p>
               <p className="text-[11px] text-[var(--text-muted)]">
-                {d.date} · {debtSubtitle(d)}
+                {niceDate(d.date)} · {debtSubtitle(d)}
               </p>
               <div className="mt-1 flex items-center gap-1">
                 <DebtStatusBadge
@@ -184,9 +222,14 @@ export function DebtList({
                 <button
                   type="button"
                   onClick={() => onOpen(d)}
-                  className="mt-1 text-[11px] font-black text-brand-primary hover:underline"
+                  className={cn(
+                    "mt-2 px-3 h-8 rounded-lg text-xs font-bold transition-colors",
+                    closed
+                      ? "border border-[var(--border-soft)] text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                      : "bg-brand-primary text-brand-accent hover:opacity-90",
+                  )}
                 >
-                  {closed ? "Payments & receipts" : "Pay this"}
+                  {closed ? "View payments" : "Pay"}
                 </button>
               )}
             </div>
@@ -225,7 +268,7 @@ export function RepaymentList({
                 <Money sym={sym} value={r.amount} />
               </p>
               <p className="text-[11px] text-[var(--text-muted)]">
-                {r.date}
+                {niceDate(r.date)}
                 {r.bank_account_name ? ` · from ${r.bank_account_name}` : ""}
                 {r.reference ? ` · ref ${r.reference}` : ""}
                 {r.recorded_by_name ? ` · by ${r.recorded_by_name}` : ""}

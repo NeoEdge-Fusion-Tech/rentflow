@@ -78,6 +78,11 @@ const superAdminItems = [
   { icon: Users, label: "Internal Users", path: "/superadmin/users" },
   { icon: Calendar, label: "Global Bookings", path: "/superadmin/bookings" },
   { icon: FileText, label: "Global Invoices", path: "/superadmin/invoices" },
+  {
+    icon: FileSpreadsheet,
+    label: "Global Quotations",
+    path: "/superadmin/quotations",
+  },
   { icon: Coins, label: "Currencies", path: "/superadmin/currencies" },
   {
     icon: Tags,

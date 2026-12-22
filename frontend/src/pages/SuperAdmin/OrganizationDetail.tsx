@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { RevenueDisplay } from "../../components/RevenueDisplay";
 import { useNotification } from "../../context/NotificationContext";
+import { PlatformAnalytics } from "./PlatformAnalytics";
 import { useParams, useNavigate } from "react-router-dom";
 import {
   Building2,
@@ -386,6 +387,8 @@ export function OrganizationDetail() {
           </div>
         </div>
       </div>
+
+      <PlatformAnalytics organizationId={id} />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Users List */}

@@ -22,9 +22,9 @@ import type {
 } from "../types";
 
 const KIND_LABEL: Record<string, string> = {
-  member: "Team",
+  member: "Team member",
   vendor: "Vendor",
-  other: "Other",
+  other: "Outside person",
 };
 
 /**
@@ -508,13 +508,6 @@ function CreditorDrawer({
               pending={ledger.pending}
             />
 
-            {ledger.settled && (
-              <p className="flex items-center gap-2 p-3 rounded-xl bg-emerald-500/10 text-sm font-bold text-emerald-700">
-                <CheckCircle2 className="w-4 h-4" /> Settled: everything owed to{" "}
-                {ledger.display_name} has been paid back.
-              </p>
-            )}
-
             {receiving ? (
               <MoneyReceivedForm
                 creditor={ledger}
@@ -539,28 +532,29 @@ function CreditorDrawer({
                 }}
               />
             ) : (
-              Number(ledger.outstanding) > 0 && (
+              <div className="flex flex-col sm:flex-row gap-2">
+                {Number(ledger.outstanding) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setRepaying(true)}
+                    className="flex-1 h-11 rounded-xl bg-brand-primary text-brand-accent font-bold text-sm hover:opacity-90"
+                  >
+                    Record repayment
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => setRepaying(true)}
-                  className="w-full h-12 rounded-xl bg-brand-primary text-brand-accent font-black text-sm uppercase tracking-widest"
+                  onClick={() => setReceiving(true)}
+                  className="flex-1 h-11 rounded-xl border border-[var(--border-soft)] text-[var(--text-main)] font-bold text-sm hover:border-brand-primary"
+                  title="They lent or advanced the company money"
                 >
-                  Record repayment
+                  Money received from them
                 </button>
-              )
-            )}
-            {!repaying && !receiving && (
-              <button
-                type="button"
-                onClick={() => setReceiving(true)}
-                className="w-full h-10 rounded-xl border border-emerald-500/40 text-emerald-700 font-bold text-xs uppercase tracking-widest"
-              >
-                Record money received from them
-              </button>
+              </div>
             )}
 
             <section className="space-y-2">
-              <h3 className="text-xs font-black uppercase tracking-widest text-[var(--text-muted)]">
+              <h3 className="text-sm font-bold text-[var(--text-main)]">
                 What the company owes them for
               </h3>
               <DebtList
@@ -573,7 +567,7 @@ function CreditorDrawer({
             </section>
 
             <section className="space-y-2">
-              <h3 className="text-xs font-black uppercase tracking-widest text-[var(--text-muted)]">
+              <h3 className="text-sm font-bold text-[var(--text-main)]">
                 Repayments
               </h3>
               <RepaymentList
