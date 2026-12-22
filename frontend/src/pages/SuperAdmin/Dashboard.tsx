@@ -22,6 +22,7 @@ import {
 } from "recharts";
 import { useTheme } from "../../context/ThemeContext";
 import { RevenueDisplay } from "../../components/RevenueDisplay";
+import { PlatformAnalytics } from "./PlatformAnalytics";
 
 export function Dashboard() {
   const { theme } = useTheme();
@@ -54,20 +55,6 @@ export function Dashboard() {
   if (!stats) return null;
 
   const statCards = [
-    {
-      title: "Total Organizations",
-      value: stats.total_organizations,
-      icon: Building2,
-      color: "text-blue-500",
-      bg: "bg-blue-500/10",
-    },
-    {
-      title: "Total Users",
-      value: stats.total_users,
-      icon: Users,
-      color: "text-indigo-500",
-      bg: "bg-indigo-500/10",
-    },
     {
       title: "Platform Revenue",
       value: (
@@ -132,8 +119,17 @@ export function Dashboard() {
         </div>
       </div>
 
+      <PlatformAnalytics />
+
+      <div>
+        <h2 className="text-lg font-bold text-[var(--text-main)]">
+          Revenue and transactions
+        </h2>
+        <p className="text-sm text-[var(--text-muted)]">All time</p>
+      </div>
+
       {/* Metric Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         {statCards.map((card, idx) => (
           <div
             key={idx}

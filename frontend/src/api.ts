@@ -63,17 +63,12 @@ api.interceptors.request.use((config) => {
     config.headers.Authorization = `Bearer ${token}`;
   }
 
-  // Inject selected organization ID for super admins conditionally
-  const selectedOrgId = localStorage.getItem("selectedOrganizationId");
-  if (selectedOrgId && (!config.params || !("organization" in config.params))) {
-    config.params = {
-      ...config.params,
-      organization: selectedOrgId, // For django-filters and custom mixins compatibility
-    };
-  }
-
   return config;
 });
+
+// Super admins used to pick one organization to view; that is gone, so
+// forget any choice left in the browser.
+localStorage.removeItem("selectedOrganizationId");
 
 // Simple In-Memory Cache for GET requests
 const cache = new Map<string, { data: any; timestamp: number }>();
@@ -738,6 +733,13 @@ export const OrganizationMembershipService = {
 export const SuperAdminService = {
   // Stats
   getStats: () => api.get("/users/superadmin/stats/"),
+  /** Platform counts for a date range: { start, end } (inclusive) or { all: "true" }. */
+  getAnalytics: (params: { start?: string; end?: string; all?: string }) =>
+    api.request({
+      method: "get",
+      url: "/users/superadmin/analytics/",
+      params,
+    }),
 
   // Organizations
   getOrganizations: (params?: any) =>

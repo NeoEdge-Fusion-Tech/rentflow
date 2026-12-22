@@ -1,3 +1,4 @@
+from .superadmin_analytics import SuperAdminAnalyticsAPIView
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
@@ -101,6 +102,11 @@ urlpatterns = [
     path("token/refresh/", CustomTokenRefreshView.as_view(), name="token_refresh"),
     path(
         "superadmin/stats/", SuperAdminStatsAPIView.as_view(), name="superadmin-stats"
+    ),
+    path(
+        "superadmin/analytics/",
+        SuperAdminAnalyticsAPIView.as_view(),
+        name="superadmin-analytics",
     ),
     path("feedback/", FeedbackAPIView.as_view(), name="feedback"),
     path("waitlist/", WaitlistAPIView.as_view(), name="waitlist"),

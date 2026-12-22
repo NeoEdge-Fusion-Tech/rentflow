@@ -51,7 +51,6 @@ import { Subscriptions as SuperAdminSubscriptions } from "./pages/SuperAdmin/Sub
 import { SubscriptionPlans as SuperAdminSubscriptionPlans } from "./pages/SuperAdmin/SubscriptionPlans";
 import { GlobalConfig } from "./pages/SuperAdmin/GlobalConfig";
 import { Revenue as SuperAdminRevenue } from "./pages/SuperAdmin/Revenue";
-import { OrganizationSelector } from "./components/OrganizationSelector";
 import { UserOrganizationSelector } from "./components/UserOrganizationSelector";
 import { Login } from "./pages/Login";
 import { Register } from "./pages/Register";
@@ -156,6 +155,19 @@ function AppLayout() {
       navigate("/validation", { replace: true });
     }
   }, [currentUser, location.pathname]);
+
+  // Super admins work at platform level only: organization pages
+  // (bookings, inventory, expenses...) are each organization's own.
+  useEffect(() => {
+    if (
+      currentUser?.is_superuser &&
+      !isAuthRoute &&
+      !isPublicPage &&
+      !location.pathname.startsWith("/superadmin")
+    ) {
+      navigate("/superadmin", { replace: true });
+    }
+  }, [currentUser?.is_superuser, location.pathname, isAuthRoute, isPublicPage]);
 
   useEffect(() => {
     const token =
@@ -384,7 +396,6 @@ function AppLayout() {
             <div className="relative max-w-md hidden md:block">
               {/* Global search could go here */}
             </div>
-            {currentUser?.is_superuser && <OrganizationSelector />}
           </div>
           <div className="flex items-center gap-2 md:gap-4">
             <ThemeToggle className="bg-transparent border-0 shadow-none p-2 rounded-full hover:bg-[var(--border-subtle)]" />

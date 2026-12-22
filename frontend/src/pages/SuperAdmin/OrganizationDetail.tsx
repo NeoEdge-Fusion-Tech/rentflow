@@ -568,16 +568,6 @@ export function OrganizationDetail() {
                 Edit Organization Settings
                 <SettingsIcon className="w-4 h-4 opacity-40" />
               </button>
-              <button
-                onClick={() => {
-                  localStorage.setItem("selectedOrganizationId", id!);
-                  window.location.href = "/";
-                }}
-                className="w-full py-2 px-4 bg-brand-primary/10 hover:bg-brand-primary/20 text-brand-primary rounded-xl text-sm font-bold border border-brand-primary/20 transition-colors flex items-center justify-between"
-              >
-                Impersonate Workspace
-                <TrendingUp className="w-4 h-4" />
-              </button>
               <div className="pt-2">
                 <button
                   onClick={handleToggleStatus}

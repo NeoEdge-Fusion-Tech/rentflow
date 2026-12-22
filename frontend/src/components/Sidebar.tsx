@@ -220,7 +220,8 @@ export function Sidebar({
           <nav className="flex-1 px-4 py-6 space-y-1 overflow-y-auto">
             {navItems
               .filter((item) => {
-                if (isSuperuser) return true;
+                // Super admins see only Platform Management.
+                if (isSuperuser) return false;
                 if (isValidatorOnly(currentUser)) {
                   return item.label === "Validator";
                 }
