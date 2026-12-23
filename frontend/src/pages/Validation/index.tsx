@@ -554,8 +554,8 @@ export function Validation() {
                     </div>
 
                     <p className="mt-3 text-xs text-[var(--text-muted)] tabular-nums">
-                      {b.counts.checked_out}/{b.counts.booked} checked out ·{" "}
-                      {b.counts.checked_in}/{b.counts.booked} checked in
+                      {b.counts.checked_out} of {b.counts.booked} checked out ·{" "}
+                      {b.counts.checked_in} of {b.counts.booked} checked in
                     </p>
                   </button>
                 </li>

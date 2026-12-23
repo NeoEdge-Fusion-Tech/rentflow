@@ -428,6 +428,18 @@ export function Events() {
                       />
                     </span>
                   </div>
+                  {Number(ev.amount_unpaid) > 0 && (
+                    <div className="flex items-center justify-end gap-1 text-[11px] font-bold text-amber-600">
+                      <RevenueDisplay
+                        hideToggle
+                        className="inline-flex"
+                        amount={`${defaultCurrencySymbol}${formatCurrency(
+                          ev.amount_unpaid,
+                        )}`}
+                      />
+                      still unpaid
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-end mt-4">
@@ -578,6 +590,17 @@ export function Events() {
                             )}`}
                           />
                         </div>
+                        {Number(ev.amount_unpaid) > 0 && (
+                          <div className="mt-0.5 flex justify-end gap-1 text-[11px] font-bold text-amber-600">
+                            <RevenueDisplay
+                              hideToggle
+                              amount={`${defaultCurrencySymbol}${formatCurrency(
+                                ev.amount_unpaid,
+                              )}`}
+                            />
+                            unpaid
+                          </div>
+                        )}
                       </td>
                       <td className="py-4 px-3 text-right">
                         <ActionMenu

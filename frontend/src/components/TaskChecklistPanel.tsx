@@ -30,7 +30,7 @@ import {
   sortableKeyboardCoordinates,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { cn } from "@/src/utils";
+import { cn, localToISO } from "@/src/utils";
 import { useNotification } from "../context/NotificationContext";
 import { ChecklistTaskService, EventService } from "../api";
 
@@ -185,7 +185,7 @@ export function TaskChecklistPanel({
         checklist_type: checklistType,
         name: newTaskForm.name,
         description: newTaskForm.description,
-        due_date: newTaskForm.due_date || null,
+        due_date: localToISO(newTaskForm.due_date),
       });
       setAddingTaskFor(null);
       fetchTasks();
@@ -238,7 +238,7 @@ export function TaskChecklistPanel({
       await ChecklistTaskService.update(taskId, {
         name: editTaskForm.name,
         description: editTaskForm.description,
-        due_date: editTaskForm.due_date || null,
+        due_date: localToISO(editTaskForm.due_date),
       });
       setEditingTaskId(null);
       fetchTasks();

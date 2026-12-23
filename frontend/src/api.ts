@@ -1,4 +1,5 @@
 import axios from "axios";
+import { localToISO } from "./utils";
 
 const API_URL = import.meta.env.VITE_API_URL as string;
 
@@ -313,7 +314,12 @@ export const ProductService = {
     exclude_booking_id?: number | string,
   ) =>
     api.get(`/inventory/products/${id}/availability/`, {
-      params: { start_date, end_date, exclude_booking_id },
+      // Form values are local wall-clock times; send instants.
+      params: {
+        start_date: localToISO(start_date),
+        end_date: localToISO(end_date),
+        exclude_booking_id,
+      },
     }),
   scan: (data: {
     serial_number: string;

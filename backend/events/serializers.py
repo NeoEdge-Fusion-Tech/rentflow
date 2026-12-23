@@ -72,6 +72,9 @@ class EventSerializer(TenantSerializerMixin, serializers.ModelSerializer):
     revenue = serializers.SerializerMethodField()
     total_expenses = serializers.SerializerMethodField()
     profit = serializers.SerializerMethodField()
+    # Profit counts what was invoiced; these say how much of it is in hand.
+    amount_received = serializers.SerializerMethodField()
+    amount_unpaid = serializers.SerializerMethodField()
     feedback_template_id = serializers.IntegerField(
         write_only=True, required=False, allow_null=True
     )
@@ -93,6 +96,8 @@ class EventSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "revenue",
             "total_expenses",
             "profit",
+            "amount_received",
+            "amount_unpaid",
             "created_at",
             "updated_at",
             "feedback_template_id",
@@ -134,6 +139,12 @@ class EventSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         revenue = self.get_revenue(obj)
         expenses = self.get_total_expenses(obj)
         return revenue - expenses
+
+    def get_amount_received(self, obj):
+        return sum(inv.amount_paid or 0 for inv in obj.invoices.all())
+
+    def get_amount_unpaid(self, obj):
+        return max(0, self.get_revenue(obj) - self.get_amount_received(obj))
 
     def create(self, validated_data):
         feedback_template_id = validated_data.pop("feedback_template_id", None)

@@ -931,6 +931,27 @@ class ProductAccessoryTests(KitTestCase):
         self.assertEqual(lines[1], ("Tripod", Decimal("0"), "Included with Camera"))
         self.assertEqual(invoice.total_amount, Decimal("15000"))
 
+    def test_link_without_a_choice_is_charged(self):
+        res = self.api.patch(
+            f"/api/inventory/products/{self.camera.pk}/",
+            {"linked_accessories": [{"accessory": self.tripod.pk}]},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200, res.json())
+        self.assertTrue(res.json()["linked_accessories"][0]["is_charged"])
+
+    def test_validator_counts_accessory_that_has_not_gone_out(self):
+        self.link(is_charged=True)
+        booking = self.create_booking(qty=1).json()
+        res = self.api.get(
+            f"/api/inventory/validation/bookings/{booking['booking_id']}/"
+        ).json()
+        self.assertEqual(res["counts"]["booked"], 2)
+        self.assertEqual(
+            [(r["product_name"], r["accessory_for"]) for r in res["not_checked_out"]],
+            [("Camera", None), ("Tripod", "Camera")],
+        )
+
     def test_validator_labels_accessory(self):
         self.link()
         booking = self.create_booking(qty=1).json()
@@ -943,3 +964,48 @@ class ProductAccessoryTests(KitTestCase):
             [(i["product_name"], i["accessory_for"]) for i in items],
             [("Camera", None), ("Tripod", "Camera")],
         )
+
+
+class BookingStatusFollowsHandoverTests(KitTestCase):
+    def test_out_then_short_return_stays_picked_up(self):
+        unit = self.make_unit("PLATES", unit_type="bulk", quantity=200)
+        bu = self.book(unit, quantity=200)
+        booking = bu.booking_item.booking
+
+        self.scan(serial_number="PLATES", action="pickup", quantity=200)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, "picked_up")
+
+        self.scan(serial_number="PLATES", action="return", qty_good=188, qty_damaged=0)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, "picked_up")
+        handover = self.api.get(f"/api/inventory/bookings/{booking.pk}/").json()[
+            "handover"
+        ]
+        self.assertEqual(handover["not_returned"], 12)
+
+        self.scan(serial_number="PLATES", action="return", qty_good=12, qty_damaged=0)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, "returned")
+
+    def test_repair_command_fixes_bookings_left_on_confirmed(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        unit = self.make_unit("PLATES", unit_type="bulk", quantity=200)
+        bu = self.book(unit, quantity=200)
+        booking = bu.booking_item.booking
+        self.scan(serial_number="PLATES", action="pickup", quantity=200)
+        # As saved before the status rule existed.
+        Booking.objects.filter(pk=booking.pk).update(status="confirmed")
+
+        out = StringIO()
+        call_command("sync_booking_status", stdout=out)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, "confirmed")  # dry run
+        self.assertIn("confirmed -> picked_up", out.getvalue())
+
+        call_command("sync_booking_status", "--apply", stdout=StringIO())
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, "picked_up")

@@ -40,7 +40,7 @@ import {
   Settings2,
   MessageSquare,
 } from "lucide-react";
-import { cn } from "@/src/utils";
+import { cn, localToISO } from "@/src/utils";
 import { PdfViewerModal } from "../components/PdfViewerModal";
 import { BookingAccessoryChecks } from "../components/BookingAccessoryChecks";
 
@@ -566,8 +566,8 @@ export function Bookings() {
       const payload = {
         client: parseInt(formData.client_id),
         delivery_mode: formData.delivery_mode,
-        pickup_date: formData.pickup_date || null,
-        return_date: formData.return_date || null,
+        pickup_date: localToISO(formData.pickup_date),
+        return_date: localToISO(formData.return_date),
         event_location: formData.event_location,
         contact_name: formData.contact_name,
         contact_phone: formData.contact_phone,
@@ -744,6 +744,8 @@ export function Bookings() {
 
       const payload = {
         ...editFormData,
+        pickup_date: localToISO(editFormData.pickup_date),
+        return_date: localToISO(editFormData.return_date),
         items: itemsUpdate,
       };
 
@@ -901,8 +903,37 @@ export function Bookings() {
     });
   };
 
+  // Products linked to a booked product go out with it (a lens with a
+  // camera). The server adds them as their own lines on save; show them now,
+  // priced the same way: a charged link costs the accessory's first unit's
+  // rental price per piece, otherwise it's included free.
+  const accessoryLines = (item: any) => {
+    const product = products.find(
+      (p) => String(p.product_id) === String(item.product_id),
+    );
+    const qty = Number(item.quantity_booked) || 0;
+    return (product?.linked_accessories || []).map((link: any) => {
+      const acc = products.find((p) => p.product_id === link.accessory);
+      const firstUnit = [...(acc?.units || [])].sort(
+        (a: any, b: any) => a.product_unit_id - b.product_unit_id,
+      )[0];
+      const price = link.is_charged ? Number(firstUnit?.rental_price) || 0 : 0;
+      const quantity = qty * (link.quantity || 1);
+      return {
+        name: link.accessory_name || acc?.name || "Accessory",
+        quantity,
+        is_charged: link.is_charged,
+        price,
+        total: price * quantity,
+      };
+    });
+  };
+
   const totalBeforeDiscount = bookingItems.reduce(
-    (acc, item) => acc + item.unit_price * item.quantity_booked,
+    (acc, item) =>
+      acc +
+      item.unit_price * item.quantity_booked +
+      accessoryLines(item).reduce((t: number, a: any) => t + a.total, 0),
     0,
   );
   const discountVal =
@@ -1149,6 +1180,17 @@ export function Bookings() {
                                 )
                                 .join(" ")}
                         </span>
+                        {/* Out with the client and only part came back. */}
+                        {booking.status === "picked_up" &&
+                          booking.handover?.back > 0 &&
+                          booking.handover?.not_returned > 0 && (
+                            <span
+                              className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border bg-rose-50 text-rose-700 border-rose-200"
+                              title={`${booking.handover.back} of ${booking.handover.out} back`}
+                            >
+                              {booking.handover.not_returned} not back
+                            </span>
+                          )}
                       </div>
                       <h3
                         className="text-lg font-bold text-[var(--text-main)] truncate"
@@ -1820,6 +1862,46 @@ export function Bookings() {
                               </div>
                             </div>
                           )}
+
+                          {item.product_id &&
+                            accessoryLines(item).length > 0 && (
+                              <div className="mt-3 space-y-1.5">
+                                {accessoryLines(item).map((a: any) => (
+                                  <div
+                                    key={a.name}
+                                    className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-brand-primary/5 border border-brand-primary/15 text-sm"
+                                  >
+                                    <span className="flex items-center gap-2 min-w-0">
+                                      <Plus className="w-3.5 h-3.5 text-brand-primary shrink-0" />
+                                      <span className="font-bold text-[var(--text-main)] truncate">
+                                        {a.quantity} × {a.name}
+                                      </span>
+                                      <span className="text-[11px] text-[var(--text-muted)] shrink-0">
+                                        goes with this
+                                      </span>
+                                    </span>
+                                    <span
+                                      className={cn(
+                                        "font-black shrink-0",
+                                        a.is_charged
+                                          ? "text-[var(--text-main)]"
+                                          : "text-emerald-600",
+                                      )}
+                                    >
+                                      {a.is_charged ? (
+                                        <RevenueDisplay
+                                          amount={`+${currencySymbol}${formatCurrency(
+                                            a.total,
+                                          )}`}
+                                        />
+                                      ) : (
+                                        "Included"
+                                      )}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                         </div>
                       ))}
                     </div>

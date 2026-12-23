@@ -75,18 +75,38 @@ export function LinkedAccessoriesEditor({ productId, value, onChange }: Props) {
                 className="w-16 h-9 px-2 bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-lg text-sm font-bold text-center text-[var(--text-main)] outline-none focus:border-brand-primary"
               />
             </label>
-            <label
-              title="Add this product's own rental price to the booking. Off = included free."
-              className="flex items-center gap-1.5 text-[11px] font-bold rounded-lg px-2 py-2 cursor-pointer select-none border border-[var(--border-soft)] text-[var(--text-muted)]"
+            {/* An explicit choice, defaulting to Charge, so nobody gives a
+                lens away by missing a checkbox. */}
+            <div
+              role="radiogroup"
+              aria-label="Price"
+              className="flex rounded-lg border border-[var(--border-soft)] overflow-hidden text-[11px] font-bold"
             >
-              <input
-                type="checkbox"
-                checked={link.is_charged}
-                onChange={(e) => update(i, { is_charged: e.target.checked })}
-                className="accent-brand-primary"
-              />
-              Charge
-            </label>
+              {(
+                [
+                  [true, "Charge", "Add its own rental price to the booking"],
+                  [false, "Included free", "Goes out at no extra cost"],
+                ] as const
+              ).map(([charged, label, title]) => (
+                <button
+                  key={label}
+                  type="button"
+                  role="radio"
+                  aria-checked={link.is_charged === charged}
+                  title={title}
+                  onClick={() => update(i, { is_charged: charged })}
+                  className={
+                    link.is_charged === charged
+                      ? charged
+                        ? "px-2.5 py-2 bg-brand-primary text-brand-accent"
+                        : "px-2.5 py-2 bg-emerald-500/15 text-emerald-700"
+                      : "px-2.5 py-2 text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                  }
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               onClick={() => onChange(value.filter((_, idx) => idx !== i))}
@@ -114,7 +134,7 @@ export function LinkedAccessoriesEditor({ productId, value, onChange }: Props) {
                   accessory: p.id,
                   accessory_name: p.name,
                   quantity: 1,
-                  is_charged: false,
+                  is_charged: true,
                 },
               ]);
             }}

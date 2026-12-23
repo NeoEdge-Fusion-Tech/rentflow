@@ -837,29 +837,50 @@ def update_booking_and_item_status(sender, instance, **kwargs):
         )
         item.save(update_fields=["total_picked_up", "total_returned"])
 
-        # Check Booking Status
-        booking = item.booking
-        if booking.status in [
-            "booked",
-            "confirmed",
-            "picked_up",
-            "returned",
-            "returned_incomplete",
-        ]:
-            items = booking.items.all()
-            total_picked_up = sum(i.total_picked_up for i in items)
-            total_returned = sum(i.total_returned for i in items)
+        sync_booking_status(item.booking)
 
-            # Everything that went out has come back: the booking is done,
-            # unless a critical accessory came back missing or damaged.
-            if total_picked_up > 0 and total_picked_up == total_returned:
-                incomplete = BookingItemUnit.objects.filter(
-                    booking_item__booking=booking, status="returned_incomplete"
-                ).exists()
-                new_status = "returned_incomplete" if incomplete else "returned"
-                if booking.status != new_status:
-                    booking.status = new_status
-                    booking.save(update_fields=["status"])
+
+# Statuses the handover may move a booking between.
+HANDOVER_STATUSES = (
+    "booked",
+    "confirmed",
+    "picked_up",
+    "returned",
+    "returned_incomplete",
+)
+
+
+def handover_status(booking):
+    """The status a booking's handover says it should have, or None to leave it."""
+    if booking.status not in HANDOVER_STATUSES:
+        return None
+    items = list(booking.items.all())
+    total_picked_up = sum(i.total_picked_up or 0 for i in items)
+    total_returned = sum(i.total_returned or 0 for i in items)
+    if total_picked_up == 0:
+        return None
+    # Everything that went out has come back: the booking is done, unless a
+    # critical accessory came back missing or damaged.
+    if total_picked_up == total_returned:
+        incomplete = BookingItemUnit.objects.filter(
+            booking_item__booking=booking, status="returned_incomplete"
+        ).exists()
+        return "returned_incomplete" if incomplete else "returned"
+    # Something is still with the client. A short return (188 of 200) stays
+    # "picked up": the rest is still out.
+    if booking.status in ("booked", "confirmed"):
+        return "picked_up"
+    return None
+
+
+def sync_booking_status(booking):
+    """Move the booking to the status its handover calls for. Returns it if changed."""
+    new_status = handover_status(booking)
+    if new_status and new_status != booking.status:
+        booking.status = new_status
+        booking.save(update_fields=["status"])
+        return new_status
+    return None
 
 
 class OrganizationBookingSettings(models.Model):

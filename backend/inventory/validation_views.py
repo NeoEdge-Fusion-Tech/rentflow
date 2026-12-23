@@ -57,11 +57,37 @@ def _base_queryset(user):
 
 
 def _unit_counts(booking):
-    units = [u for item in booking.items.all() for u in item.units.all()]
-    booked = sum(u.quantity for u in units)
+    """Pieces booked, out and back. Booked counts every line, so a line with
+    no unit assigned yet (e.g. a linked lens) still shows as not out."""
+    items = list(booking.items.all())
+    units = [u for item in items for u in item.units.all()]
+    booked = sum(item.quantity_booked or 0 for item in items)
     out = sum(u.quantity_picked_up for u in units)
     back = sum(u.quantity_returned_good + u.quantity_returned_damaged for u in units)
     return {"booked": booked, "checked_out": out, "checked_in": back}
+
+
+def _not_out(booking):
+    """Lines that haven't fully gone out: [{booking_item_id, product_name,
+    accessory_for, missing}]."""
+    rows = []
+    for item in booking.items.all():
+        out = sum(u.quantity_picked_up for u in item.units.all())
+        missing = (item.quantity_booked or 0) - out
+        if missing > 0:
+            rows.append(
+                {
+                    "booking_item_id": item.booking_item_id,
+                    "product_name": item.product.name if item.product else "",
+                    "accessory_for": (
+                        item.parent_item.product.name
+                        if item.parent_item_id and item.parent_item.product
+                        else None
+                    ),
+                    "missing": missing,
+                }
+            )
+    return rows
 
 
 PHASES = ("to_check_out", "out", "checked_in")
@@ -358,6 +384,8 @@ class ValidationBookingDetailView(APIView):
                 "city": booking.city,
                 "note_for_org": booking.note_for_org,
                 "counts": _unit_counts(booking),
+                # What still has to go out (shown once anything is out).
+                "not_checked_out": _not_out(booking),
                 "items": items,
             }
         )

@@ -155,6 +155,7 @@ export function BookingValidation() {
     try {
       const res = await ValidationService.getBooking(id as string);
       setBooking(res.data);
+      return res.data;
     } catch (err: any) {
       if (err.response?.status !== 404)
         showNotification("Failed to load booking.", "error");
@@ -329,9 +330,28 @@ export function BookingValidation() {
           </p>
         )}
         <p className="col-span-2 text-xs text-[var(--text-muted)] tabular-nums">
-          {booking.counts.checked_out}/{booking.counts.booked} checked out ·{" "}
-          {booking.counts.checked_in}/{booking.counts.booked} checked in
+          {booking.counts.checked_out} of {booking.counts.booked} checked out ·{" "}
+          {booking.counts.checked_in} of {booking.counts.booked} checked in
         </p>
+        {booking.counts.checked_out > 0 &&
+          !["returned", "returned_incomplete"].includes(booking.status) &&
+          (booking.not_checked_out || []).length > 0 && (
+            <div className="col-span-2 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 text-sm">
+              <p className="flex items-center gap-1.5 font-bold">
+                <AlertTriangle className="w-4 h-4 shrink-0" /> Not checked out
+                yet
+              </p>
+              <ul className="mt-1 space-y-0.5">
+                {booking.not_checked_out.map((r: any) => (
+                  <li key={r.booking_item_id}>
+                    {r.missing > 1 ? `${r.missing} × ` : ""}
+                    {r.product_name}
+                    {r.accessory_for ? ` (goes with ${r.accessory_for})` : ""}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
       </section>
 
       {/* Items */}
@@ -460,10 +480,27 @@ export function BookingValidation() {
           unit={action.unit}
           mode={action.mode}
           onClose={() => setAction(null)}
-          onDone={(message, warn) => {
+          onDone={async (message, warn) => {
+            const done = action;
             setAction(null);
             showNotification(message, warn ? "warning" : "success");
-            load();
+            const fresh = await load();
+            // Checked out a camera but not the lens that goes with it?
+            if (done.mode === "out" && fresh) {
+              const left = (fresh.not_checked_out || []).filter(
+                (r: any) => r.accessory_for === done.item.product_name,
+              );
+              if (left.length) {
+                showNotification(
+                  `${left
+                    .map((r: any) => r.product_name)
+                    .join(", ")} on this booking ${
+                    left.length > 1 ? "haven't" : "hasn't"
+                  } been checked out yet.`,
+                  "warning",
+                );
+              }
+            }
             // Keep the scanning rhythm: next item.
             if (scanFlow && !warn) setScanning(true);
           }}

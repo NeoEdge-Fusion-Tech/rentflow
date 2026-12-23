@@ -303,7 +303,9 @@ def sync_linked_accessories(product, links_data):
             product=product, accessory=accessory
         )
         link.quantity = data.get("quantity", 1)
-        link.is_charged = data.get("is_charged", False)
+        # Charged unless the owner chose "Included free": a missed choice
+        # must not give an accessory away.
+        link.is_charged = data.get("is_charged", True)
         link.sort_order = index
         link.save()
     for link in existing.values():
@@ -669,6 +671,9 @@ class ProductAvailabilitySerializer(serializers.Serializer):
 
 class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
     organization_id = serializers.IntegerField(read_only=True)
+    # Pieces booked / out / back, so a short return (188 of 200) shows on
+    # the booking, not only in the validator.
+    handover = serializers.SerializerMethodField()
     # The organization's currency, for lists that span organizations.
     currency_symbol = serializers.CharField(
         source="organization.currency.symbol", read_only=True, default=None
@@ -721,6 +726,19 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
 
         return Invoice.objects.filter(booking=obj).exists()
 
+    def get_handover(self, obj):
+        items = list(obj.items.all())
+        booked = sum(i.quantity_booked or 0 for i in items)
+        out = sum(i.total_picked_up or 0 for i in items)
+        back = sum(i.total_returned or 0 for i in items)
+        return {
+            "booked": booked,
+            "out": out,
+            "back": back,
+            # Went out and hasn't come back yet.
+            "not_returned": max(0, out - back),
+        }
+
     def get_client_name(self, obj):
         if obj.client:
             return f"{obj.client.business_name}"
@@ -765,6 +783,7 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "items",
             "organization_name",
             "organization_id",
+            "handover",
             "currency_symbol",
             "created_by_name",
             "updated_by_name",

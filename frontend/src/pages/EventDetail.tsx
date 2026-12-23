@@ -570,6 +570,19 @@ export function EventDetail() {
               )}`}
             />
           </p>
+          {/* Profit counts what was invoiced, paid or not. */}
+          {Number(event.amount_unpaid) > 0 && (
+            <div className="mt-1 flex items-center gap-1 text-xs font-bold text-amber-600">
+              <RevenueDisplay
+                hideToggle
+                className="inline-flex"
+                amount={`${defaultCurrencySymbol}${formatCurrency(
+                  event.amount_unpaid,
+                )}`}
+              />
+              still unpaid
+            </div>
+          )}
         </div>
       </div>
 
