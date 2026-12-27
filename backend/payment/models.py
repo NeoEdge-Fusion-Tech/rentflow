@@ -91,6 +91,8 @@ class Payment(models.Model):
         max_length=20, choices=METHOD_CHOICES, blank=True, default=""
     )
     note = models.TextField(blank=True, default="")
+    # When it was entered in NeoOps (used to spot a double submit).
+    created_at = models.DateTimeField(default=timezone.now, editable=False)
     # Keeping for legacy compatibility if needed
     invoice_id = models.CharField(max_length=100, blank=True, null=True)
     receipt_id = models.CharField(max_length=100, blank=True, null=True)

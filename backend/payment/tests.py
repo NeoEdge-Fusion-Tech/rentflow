@@ -568,6 +568,31 @@ class PaymentsAreTheSourceOfTruthTest(TestCase):
         self.invoice.refresh_from_db()
         self.assertEqual(self.invoice.amount_paid, Decimal("5000"))
 
+    def test_double_submit_records_one_payment(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from payment.models import Payment
+
+        # A double click sends the same payment twice: only one is kept.
+        self.assertEqual(self._pay("50").status_code, 200)
+        res = self._pay("50")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("just recorded", str(res.data))
+        self.assertEqual(Payment.objects.filter(invoice_record=self.invoice).count(), 1)
+
+        # A different amount straight away is a real payment.
+        self.assertEqual(self._pay("70").status_code, 200)
+
+        # The same amount again later is a real second payment.
+        Payment.objects.filter(invoice_record=self.invoice).update(
+            created_at=timezone.now() - timedelta(minutes=1)
+        )
+        self.assertEqual(self._pay("50").status_code, 200)
+        self.invoice.refresh_from_db()
+        self.assertEqual(self.invoice.amount_paid, Decimal("170"))
+
     def test_overpayment_and_bad_method_are_refused(self):
         res = self._pay("70000")
         self.assertEqual(res.status_code, 400)

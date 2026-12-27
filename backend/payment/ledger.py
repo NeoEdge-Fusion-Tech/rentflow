@@ -98,6 +98,11 @@ def parse_amount(value):
     return amount
 
 
+# The same amount on the same invoice by the same person this soon is a
+# double submit, not a second payment.
+DUPLICATE_WINDOW_SECONDS = 30
+
+
 def record_payment(
     *,
     invoice,
@@ -112,16 +117,9 @@ def record_payment(
     """Take a payment against an invoice (and its booking). Returns the Payment."""
     from .models import Payment
 
+    from .models import Invoice
+
     amount = parse_amount(amount)
-    if invoice.status == "cancelled":
-        raise PaymentError("This invoice is cancelled.")
-    left = invoice.amount_left
-    if left <= 0:
-        raise PaymentError("This invoice is already fully paid.")
-    if amount > left:
-        raise PaymentError(
-            f"That is more than the {left:,.2f} still owed on this invoice."
-        )
     if method and method not in dict(Payment.METHOD_CHOICES):
         raise PaymentError("Choose a payment method from the list.")
     now = timezone.now()
@@ -130,6 +128,30 @@ def record_payment(
         raise PaymentError("The payment date can't be in the future.")
 
     with transaction.atomic():
+        # Lock the invoice so two requests sent together (a double click, a
+        # retry, two tabs) are checked one after the other, each against the
+        # balance the other left.
+        invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
+        if invoice.status == "cancelled":
+            raise PaymentError("This invoice is cancelled.")
+        left = invoice.amount_left
+        if left <= 0:
+            raise PaymentError("This invoice is already fully paid.")
+        if amount > left:
+            raise PaymentError(
+                f"That is more than the {left:,.2f} still owed on this invoice."
+            )
+        if Payment.objects.filter(
+            invoice_record=invoice,
+            amount=amount,
+            created_by=user,
+            created_at__gte=now - timedelta(seconds=DUPLICATE_WINDOW_SECONDS),
+        ).exists():
+            raise PaymentError(
+                "This payment was just recorded. If it really is a second "
+                "payment of the same amount, wait a moment and try again."
+            )
+
         # Taking money on a draft issues it (Invoice.save never leaves draft).
         if invoice.status == "draft":
             invoice.status = "issued"
