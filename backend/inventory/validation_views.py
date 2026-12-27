@@ -17,6 +17,7 @@ from rest_framework.views import APIView
 
 from users.permissions import CanUseValidator
 
+from .stock_rules import check_out_problem
 from .models import Booking, BookingItemUnit, HandoverCheck, ProductUnit
 from .serializers import HandoverCheckSerializer
 
@@ -285,6 +286,12 @@ class ValidationBookingDetailView(APIView):
             for bu in item.units.all():
                 pu = bu.product_unit
                 returned = bu.quantity_returned_good + bu.quantity_returned_damaged
+                still_to_go = bu.quantity - bu.quantity_picked_up
+                blocked = (
+                    check_out_problem(pu, bu, still_to_go)
+                    if can_go_out and still_to_go > 0
+                    else None
+                )
                 units.append(
                     {
                         "booking_item_unit_id": bu.booking_item_unit_id,
@@ -308,7 +315,10 @@ class ValidationBookingDetailView(APIView):
                             if a.is_active
                         ],
                         "can_check_out": can_go_out
-                        and bu.quantity_picked_up < bu.quantity,
+                        and bu.quantity_picked_up < bu.quantity
+                        and not blocked,
+                        # Why it can't go out (still out elsewhere, damaged).
+                        "check_out_blocked": blocked,
                         "can_check_in": bu.quantity_picked_up > returned,
                         # Oldest first.
                         "checks": HandoverCheckSerializer(

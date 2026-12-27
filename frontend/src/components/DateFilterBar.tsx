@@ -122,7 +122,7 @@ export function DateFilterBar({
 
   return (
     <div className={`flex flex-wrap items-center gap-2 ${className}`}>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 min-w-0">
         <CalendarRange className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
         <select
           aria-label="Date to filter by"
@@ -155,7 +155,7 @@ export function DateFilterBar({
       </div>
 
       {value.preset === "custom" && (
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
           <input
             type="date"
             aria-label="From"
@@ -178,7 +178,7 @@ export function DateFilterBar({
         </div>
       )}
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 min-w-0">
         <ArrowDownUp className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
         <select
           aria-label="Sort by"

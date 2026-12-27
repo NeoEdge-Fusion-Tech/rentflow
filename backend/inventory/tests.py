@@ -729,7 +729,8 @@ class ProductAccessoryTests(KitTestCase):
     like any other item."""
 
     def setUp(self):
-        super().setUp()
+        # Explicit, not super(): HireLengthPricingTests borrows this setUp.
+        KitTestCase.setUp(self)
         SubscriptionPlan.objects.filter(name="Free").update(
             has_booking=True, max_inventory_booking_per_month=-1
         )
@@ -768,7 +769,7 @@ class ProductAccessoryTests(KitTestCase):
             format="json",
         )
 
-    def create_booking(self, qty=1, start_offset=0):
+    def create_booking(self, qty=1, start_offset=0, days=1):
         start = timezone.now() + timezone.timedelta(days=10 + start_offset)
         return self.api.post(
             "/api/inventory/bookings/",
@@ -776,7 +777,7 @@ class ProductAccessoryTests(KitTestCase):
                 "client": self.customer.pk,
                 "booking_title": "Shoot",
                 "pickup_date": start.isoformat(),
-                "return_date": (start + timezone.timedelta(days=2)).isoformat(),
+                "return_date": (start + timezone.timedelta(days=days)).isoformat(),
                 "status": "confirmed",
                 "items": [
                     {
@@ -1009,3 +1010,252 @@ class BookingStatusFollowsHandoverTests(KitTestCase):
         call_command("sync_booking_status", "--apply", stdout=StringIO())
         booking.refresh_from_db()
         self.assertEqual(booking.status, "picked_up")
+
+
+class StockCanOnlyBeOutOnceTests(KitTestCase):
+    """Tester issues 7 and 8."""
+
+    def test_camera_still_out_cannot_go_out_on_another_booking(self):
+        unit = self.make_unit("SN000005")
+        first = self.book(unit)
+        second = self.book(unit)
+        res = self.scan(
+            booking_item_unit_id=first.pk, serial_number="SN000005", action="pickup"
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+
+        res = self.scan(
+            booking_item_unit_id=second.pk, serial_number="SN000005", action="pickup"
+        )
+        self.assertEqual(res.status_code, 400)
+        booking = first.booking_item.booking
+        self.assertIn(f"still out on booking #{booking.booking_id}", res.data["error"])
+        second.refresh_from_db()
+        self.assertEqual(second.quantity_picked_up, 0)
+
+        # The validator says why before anyone presses the button.
+        detail = self.api.get(
+            f"/api/inventory/validation/bookings/{second.booking_item.booking_id}/"
+        )
+        self.assertEqual(detail.status_code, 200, detail.data)
+        line = detail.data["items"][0]["units"][0]
+        self.assertFalse(line["can_check_out"])
+        self.assertIn("still out", line["check_out_blocked"])
+
+    def test_damaged_unit_cannot_go_out(self):
+        unit = self.make_unit("SN-DMG")
+        unit.status = "damaged"
+        unit.save()
+        bu = self.book(unit)
+        res = self.scan(
+            booking_item_unit_id=bu.pk, serial_number="SN-DMG", action="pickup"
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("damaged", res.data["error"])
+
+    def test_bulk_cannot_go_out_beyond_what_is_in_store(self):
+        unit = self.make_unit("PLATES", unit_type="bulk", quantity=200)
+        first = self.book(unit, quantity=150)
+        second = self.book(unit, quantity=100)
+        self.scan(
+            booking_item_unit_id=first.pk,
+            serial_number="PLATES",
+            action="pickup",
+            quantity=150,
+        )
+        res = self.scan(
+            booking_item_unit_id=second.pk,
+            serial_number="PLATES",
+            action="pickup",
+            quantity=100,
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("Only 50", res.data["error"])
+
+    def test_damaged_return_is_on_the_check_in_record(self):
+        from .models import HandoverCheck
+
+        unit = self.make_unit("SN-CAM")
+        bu = self.book(unit)
+        self.scan(booking_item_unit_id=bu.pk, serial_number="SN-CAM", action="pickup")
+        res = self.scan(
+            booking_item_unit_id=bu.pk,
+            serial_number="SN-CAM",
+            action="return",
+            condition="damaged",
+            condition_submitted=True,
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        check = HandoverCheck.objects.get(
+            booking_item_unit=bu, stage=HandoverCheck.STAGE_CHECK_IN
+        )
+        self.assertEqual(check.quantity_damaged, 1)
+        self.assertTrue(check.has_issues)
+        self.assertIn("came back damaged", check.flag_reason)
+
+    def test_booking_a_damaged_or_taken_unit_says_why(self):
+        # Tester issue 9: "Overbooked: Only 0 available" even for damage.
+        damaged = self.make_unit("SN-BROKEN")
+        damaged.status = "damaged"
+        damaged.save()
+        taken = self.make_unit("SN-TAKEN")
+        holder = self.book(taken).booking_item.booking
+        start = timezone.now()
+        end = start + timezone.timedelta(days=1)
+
+        res = self.api.get(
+            f"/api/inventory/products/{self.product.pk}/availability/",
+            {"start_date": start.isoformat(), "end_date": end.isoformat()},
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        reasons = {
+            u["serial_number"]: u["reason"] for u in res.data["unavailable_units"]
+        }
+        self.assertEqual(reasons["SN-BROKEN"], "marked damaged")
+        self.assertIn(f"#{holder.booking_id}", reasons["SN-TAKEN"])
+
+        def book(unit):
+            return self.api.post(
+                "/api/inventory/bookings/",
+                {
+                    "client": self.customer.pk,
+                    "booking_title": "Hire",
+                    "status": "confirmed",
+                    "pickup_date": start.isoformat(),
+                    "return_date": end.isoformat(),
+                    "items": [
+                        {
+                            "product": self.product.pk,
+                            "quantity_booked": 1,
+                            "unit_price": "100",
+                            "units": [{"product_unit": unit.pk, "quantity": 1}],
+                        }
+                    ],
+                },
+                format="json",
+            )
+
+        res = book(damaged)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("SN-BROKEN", str(res.data))
+        self.assertIn("marked damaged", str(res.data))
+        res = book(taken)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn(f"booked on #{holder.booking_id}", str(res.data))
+
+
+class HireLengthPricingTests(KitTestCase):
+    """Tester issue 1: a 7-day hire at a per-day price was billed one day."""
+
+    setUp = ProductAccessoryTests.setUp
+    link = ProductAccessoryTests.link
+    create_booking = ProductAccessoryTests.create_booking
+    lines = ProductAccessoryTests.lines
+
+    def test_periods_round_up_and_have_a_floor_of_one(self):
+        from datetime import datetime, timedelta
+
+        from .pricing import hire_periods
+
+        t = datetime(2026, 12, 1, 10, 0)
+        self.assertEqual(hire_periods("per_day", t, t + timedelta(hours=8)), 1)
+        self.assertEqual(hire_periods("per_day", t, t + timedelta(days=1)), 1)
+        self.assertEqual(
+            hire_periods("per_day", t, t + timedelta(days=1, seconds=30)), 1
+        )
+        self.assertEqual(hire_periods("per_day", t, t + timedelta(hours=25)), 2)
+        self.assertEqual(hire_periods("per_day", t, t + timedelta(days=7)), 7)
+        self.assertEqual(hire_periods("per_hour", t, t + timedelta(minutes=150)), 3)
+        self.assertEqual(hire_periods("per_week", t, t + timedelta(days=8)), 2)
+        self.assertEqual(hire_periods("pcs", t, t + timedelta(days=7)), 1)
+        self.assertEqual(hire_periods("per_day", t, t), 1)
+
+    def test_seven_day_hire_with_charged_lens(self):
+        self.link(is_charged=True)
+        res = self.create_booking(days=7)
+        self.assertEqual(res.status_code, 201, res.data)
+        lines = self.lines(res.data["booking_id"])
+        self.assertEqual(lines["Camera"].periods, 7)
+        self.assertEqual(lines["Camera"].total_price, Decimal("105000"))
+        self.assertEqual(lines["Tripod"].periods, 7)
+        self.assertEqual(lines["Tripod"].total_price, Decimal("14000"))
+        self.assertEqual(Decimal(res.data["total_amount"]), Decimal("119000"))
+
+        from payment.models import Invoice
+
+        invoice = Invoice.objects.get(booking_id=res.data["booking_id"])
+        self.assertEqual(invoice.total_amount, Decimal("119000"))
+        cam = invoice.line_items.get(name__startswith="Camera")
+        self.assertIn("per day × 7 days", cam.description)
+
+    def test_changing_the_dates_reprices_the_booking(self):
+        res = self.create_booking(days=2)
+        booking_id = res.data["booking_id"]
+        self.assertEqual(Decimal(res.data["total_amount"]), Decimal("30000"))
+        booking = Booking.objects.get(pk=booking_id)
+        res = self.api.patch(
+            f"/api/inventory/bookings/{booking_id}/",
+            {
+                "return_date": (
+                    booking.pickup_date + timezone.timedelta(days=5)
+                ).isoformat()
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(Decimal(res.data["total_amount"]), Decimal("75000"))
+
+    def test_old_flat_priced_lines_are_not_repriced(self):
+        res = self.create_booking(days=3)
+        booking_id = res.data["booking_id"]
+        # As saved before hires were priced by length.
+        BookingItem.objects.filter(booking_id=booking_id).update(
+            price_unit="", periods=1, total_price=Decimal("15000")
+        )
+        res = self.api.patch(
+            f"/api/inventory/bookings/{booking_id}/",
+            {"discount_amount": "0"},
+            format="json",
+        )
+        self.assertEqual(Decimal(res.data["total_amount"]), Decimal("15000"))
+
+
+class RequestStaysARequestTests(KitTestCase):
+    """Tester issue 10: a "Request" became "Processed", which had no tab or
+    counter, so the counters didn't add up to the total."""
+
+    def test_request_keeps_its_status_and_counters_add_up(self):
+        unit = self.make_unit("REQ-1")
+        bu = self.book(unit)
+        booking = bu.booking_item.booking
+        booking.status = "request"
+        booking.save()
+
+        from payment.models import Invoice
+
+        invoice = Invoice.objects.get(booking=booking)
+        invoice.status = "issued"
+        invoice.save()
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, "request")
+
+        stats = self.api.get("/api/inventory/stats/").data["booking_stats"]
+        counted = sum(v for k, v in stats.items() if k != "total")
+        self.assertEqual(counted, stats["total"])
+        self.assertEqual(stats["request"], 1)
+
+    def test_bulk_check_out_lowers_what_is_available(self):
+        unit = self.make_unit("CHAIRS", unit_type="bulk", quantity=100)
+        bu = self.book(unit, quantity=40)
+        res = self.scan(
+            booking_item_unit_id=bu.pk,
+            serial_number="CHAIRS",
+            action="pickup",
+            quantity=40,
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        unit.refresh_from_db()
+        self.product.refresh_from_db()
+        self.assertEqual(unit.quantity_rented, 40)
+        self.assertEqual(unit.quantity_available, 60)
+        self.assertEqual(self.product.total_quantity_good_condition_available, 60)

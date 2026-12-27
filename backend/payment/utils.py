@@ -758,18 +758,42 @@ def generate_invoice_pdf(invoice):
             ),
         ]
     )
+    total_row = len(totals_rows) - 1
 
-    totals_table = Table(totals_rows, colWidths=[1.5 * inch, 1.5 * inch])
-    totals_table.setStyle(
-        TableStyle(
+    # What has been paid and what is still owed (from Payment records).
+    style = [
+        ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
+        ("LINEABOVE", (0, total_row), (-1, total_row), 0.5, colors.HexColor("#e2e8f0")),
+        ("TOPPADDING", (0, total_row), (-1, total_row), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+    ]
+    paid = invoice.amount_paid or 0
+    if paid > 0:
+        totals_rows.append(
             [
-                ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
-                ("LINEABOVE", (0, -1), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
-                ("TOPPADDING", (0, -1), (-1, -1), 8),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                Paragraph("Amount paid", meta_label_style),
+                Paragraph(
+                    f"{currency_symbol}{paid:,.2f}",
+                    ParagraphStyle("R", alignment=TA_RIGHT, fontSize=10),
+                ),
             ]
         )
-    )
+        totals_rows.append(
+            [
+                Paragraph("<b>Balance due</b>", meta_val_style),
+                Paragraph(
+                    f"<b>{currency_symbol}{invoice.amount_left:,.2f}</b>",
+                    ParagraphStyle("R", alignment=TA_RIGHT, fontSize=12),
+                ),
+            ]
+        )
+        style += [
+            ("LINEABOVE", (0, -1), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
+            ("TOPPADDING", (0, -1), (-1, -1), 8),
+        ]
+
+    totals_table = Table(totals_rows, colWidths=[1.5 * inch, 1.5 * inch])
+    totals_table.setStyle(TableStyle(style))
 
     if payment_table is not None:
         bottom_table = Table(

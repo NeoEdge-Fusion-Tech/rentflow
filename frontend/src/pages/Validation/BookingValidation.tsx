@@ -486,7 +486,7 @@ export function BookingValidation() {
             showNotification(message, warn ? "warning" : "success");
             const fresh = await load();
             // Checked out a camera but not the lens that goes with it?
-            if (done.mode === "out" && fresh) {
+            if (done.mode === "check_out" && fresh) {
               const left = (fresh.not_checked_out || []).filter(
                 (r: any) => r.accessory_for === done.item.product_name,
               );
@@ -541,6 +541,10 @@ function UnitCard({
     unit.quantity_checked_in >= unit.quantity_checked_out &&
     !unit.can_check_out;
   const lastIn = checksIn[checksIn.length - 1] as HandoverCheck | undefined;
+  const damagedBack = checksIn.reduce(
+    (n: number, c: HandoverCheck) => n + (c.quantity_damaged || 0),
+    0,
+  );
   const openFlag = unit.checks.some(
     (c: HandoverCheck) => c.is_incomplete && !c.resolved_at,
   );
@@ -624,10 +628,25 @@ function UnitCard({
       )}
 
       {fullyIn ? (
-        <div className="flex items-center gap-2 p-3 rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-sm">
-          <CheckCircle2 className="w-5 h-5 shrink-0" />
+        <div
+          className={cn(
+            "flex items-center gap-2 p-3 rounded-xl text-sm",
+            damagedBack > 0
+              ? "bg-amber-500/10 text-amber-800 dark:text-amber-300"
+              : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+          )}
+        >
+          {damagedBack > 0 ? (
+            <AlertTriangle className="w-5 h-5 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-5 h-5 shrink-0" />
+          )}
           <span>
-            <span className="font-bold">Checked in</span>
+            <span className="font-bold">
+              {damagedBack > 0
+                ? `Checked in · ${damagedBack} damaged`
+                : "Checked in"}
+            </span>
             {lastIn &&
               ` ${fmt(lastIn.performed_at)}${
                 lastIn.performed_by_name
@@ -637,23 +656,31 @@ function UnitCard({
           </span>
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            disabled={!unit.can_check_out}
-            onClick={() => onAction("check_out")}
-            className="h-12 flex items-center justify-center gap-2 rounded-xl font-bold text-sm bg-brand-primary text-brand-accent disabled:bg-[var(--bg-app)] disabled:text-[var(--text-muted)] disabled:cursor-not-allowed"
-          >
-            <ArrowUpFromLine className="w-4 h-4" /> Check out
-          </button>
-          <button
-            type="button"
-            disabled={!unit.can_check_in}
-            onClick={() => onAction("check_in")}
-            className="h-12 flex items-center justify-center gap-2 rounded-xl font-bold text-sm bg-indigo-600 text-white disabled:bg-[var(--bg-app)] disabled:text-[var(--text-muted)] disabled:cursor-not-allowed"
-          >
-            <ArrowDownToLine className="w-4 h-4" /> Check in
-          </button>
+        <div className="space-y-2">
+          {unit.check_out_blocked && (
+            <p className="flex gap-1.5 text-xs font-bold text-rose-600">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              {unit.check_out_blocked}
+            </p>
+          )}
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={!unit.can_check_out}
+              onClick={() => onAction("check_out")}
+              className="h-12 flex items-center justify-center gap-2 rounded-xl font-bold text-sm bg-brand-primary text-brand-accent disabled:bg-[var(--bg-app)] disabled:text-[var(--text-muted)] disabled:cursor-not-allowed"
+            >
+              <ArrowUpFromLine className="w-4 h-4" /> Check out
+            </button>
+            <button
+              type="button"
+              disabled={!unit.can_check_in}
+              onClick={() => onAction("check_in")}
+              className="h-12 flex items-center justify-center gap-2 rounded-xl font-bold text-sm bg-indigo-600 text-white disabled:bg-[var(--bg-app)] disabled:text-[var(--text-muted)] disabled:cursor-not-allowed"
+            >
+              <ArrowDownToLine className="w-4 h-4" /> Check in
+            </button>
+          </div>
         </div>
       )}
 
@@ -692,6 +719,13 @@ function HistoryRow({ check }: { check: HandoverCheck; key?: number }) {
             {isOut ? "Checked out" : "Checked in"}
             {check.quantity > 1 && ` ×${check.quantity}`}
           </span>
+          {check.quantity_damaged > 0 && (
+            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-500/10 text-[10px] font-black uppercase text-rose-600">
+              {check.quantity > 1
+                ? `${check.quantity_damaged} damaged`
+                : "damaged"}
+            </span>
+          )}
           <span className="text-[var(--text-muted)]">
             {" "}
             · {fmt(check.performed_at)}
@@ -717,6 +751,12 @@ function HistoryRow({ check }: { check: HandoverCheck; key?: number }) {
       </button>
       {open && (
         <div className="px-3 pb-3 space-y-1.5 text-xs">
+          {check.quantity_damaged > 0 && (
+            <p className="flex items-start gap-2 font-bold text-rose-600">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-px" />
+              {check.quantity_damaged} of {check.quantity} came back damaged
+            </p>
+          )}
           {check.lines.length === 0 ? (
             <p className="text-[var(--text-muted)]">
               No accessories on this unit.
@@ -784,6 +824,18 @@ function HandoverSheet({
 }) {
   const isBulk = unit.unit_type === "bulk";
   const isIn = mode === "check_in";
+  // Linked items (a lens with a camera) on this booking that aren't out
+  // yet: said here, before the camera leaves, not only afterwards.
+  const goesWith = isIn
+    ? []
+    : (booking.items || []).filter((i: any) => {
+        if (i.accessory_for !== item.product_name) return false;
+        const out = (i.units || []).reduce(
+          (n: number, u: any) => n + (u.quantity_checked_out || 0),
+          0,
+        );
+        return out < i.quantity;
+      });
   const remaining = isIn
     ? unit.quantity_checked_out - unit.quantity_checked_in
     : unit.quantity - unit.quantity_checked_out;
@@ -899,6 +951,20 @@ function HandoverSheet({
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {goesWith.length > 0 && (
+              <div className="flex gap-2 p-3 rounded-xl bg-amber-500/10 text-amber-800 dark:text-amber-300 text-sm">
+                <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                <span>
+                  <span className="font-bold">Goes out with this: </span>
+                  {goesWith
+                    .map((i: any) => `${i.quantity} × ${i.product_name}`)
+                    .join(", ")}
+                  . Check {goesWith.length > 1 ? "them" : "it"} out too before
+                  this leaves the store.
+                </span>
+              </div>
+            )}
 
             {isBulk && (
               <div className="grid grid-cols-2 gap-3">

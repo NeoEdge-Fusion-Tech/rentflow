@@ -13,6 +13,8 @@ added, so links can never loop.
 from collections import defaultdict
 from decimal import Decimal
 
+from .pricing import hire_periods, hire_window, line_total, price_unit_for
+
 from .models import BookingItem, ProductAccessory
 
 
@@ -68,6 +70,17 @@ def sync_accessory_items(booking):
             qty = parent.quantity_booked * link.quantity
             price = accessory_price(link)
             child = existing.pop((parent.pk, link.accessory_id), None)
+            # Hired for as long as the item it goes with, at its own
+            # pricing unit (see inventory/pricing.py).
+            price_unit = (
+                child.price_unit
+                if child is not None
+                else price_unit_for(link.accessory)
+            )
+            periods = (
+                hire_periods(price_unit, *hire_window(booking)) if price_unit else 1
+            )
+            total = line_total(price, qty, periods)
             if child is None:
                 BookingItem.objects.create(
                     booking=booking,
@@ -76,15 +89,28 @@ def sync_accessory_items(booking):
                     organization=booking.organization,
                     quantity_booked=qty,
                     unit_price=price,
-                    total_price=price * qty,
+                    price_unit=price_unit,
+                    periods=periods,
+                    total_price=total,
                 )
                 changed = True
-            elif child.quantity_booked != qty or child.unit_price != price:
+            elif (
+                child.quantity_booked != qty
+                or child.unit_price != price
+                or child.periods != periods
+                or child.total_price != total
+            ):
                 child.quantity_booked = qty
                 child.unit_price = price
-                child.total_price = price * qty
+                child.periods = periods
+                child.total_price = total
                 child.save(
-                    update_fields=["quantity_booked", "unit_price", "total_price"]
+                    update_fields=[
+                        "quantity_booked",
+                        "unit_price",
+                        "periods",
+                        "total_price",
+                    ]
                 )
                 changed = True
 

@@ -7,6 +7,8 @@ from django.shortcuts import get_object_or_404
 from django.db import transaction
 
 from inventory.models import Product, OrganizationBookingSettings, Booking, BookingItem
+from inventory.batching import booking_batch
+from inventory.pricing import hire_periods, hire_window, line_total
 from users.models import Organization, Client
 from payment.models import Quotation
 from notification.whatsapp import WhatsAppService
@@ -104,6 +106,11 @@ class PublicBookingRequestView(APIView):
 
     @transaction.atomic
     def post(self, request, identifier):
+        # Invoice lines and stock totals once, after every line is saved.
+        with booking_batch():
+            return self._post(request, identifier)
+
+    def _post(self, request, identifier):
         org = get_organization_by_identifier(identifier)
         booking_settings, _ = OrganizationBookingSettings.objects.get_or_create(
             organization=org
@@ -184,7 +191,12 @@ class PublicBookingRequestView(APIView):
                 qty = item["quantity_booked"]
                 product = unit.product
                 unit_price = unit.rental_price
-                total_price = unit_price * qty
+                # Rate x quantity x hire length (inventory/pricing.py).
+                price_unit = unit.unit or ""
+                periods = (
+                    hire_periods(price_unit, *hire_window(booking)) if price_unit else 1
+                )
+                total_price = line_total(unit_price, qty, periods)
 
                 booking_item = BookingItem.objects.create(
                     booking=booking,
@@ -192,6 +204,8 @@ class PublicBookingRequestView(APIView):
                     organization=org,
                     quantity_booked=qty,
                     unit_price=unit_price,
+                    price_unit=price_unit,
+                    periods=periods,
                     total_price=total_price,
                 )
 

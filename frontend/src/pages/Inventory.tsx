@@ -1100,8 +1100,8 @@ export function Inventory() {
 
         {/* Module Stats */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-2 mt-4">
-          <div className="bg-[var(--bg-surface)] p-6 rounded-2xl border border-[var(--border-soft)] shadow-sm flex items-center justify-between">
-            <div>
+          <div className="bg-[var(--bg-surface)] p-6 rounded-2xl border border-[var(--border-soft)] shadow-sm flex items-center justify-between gap-3 min-w-0">
+            <div className="min-w-0">
               <p className="text-sm font-medium text-[var(--text-muted)]">
                 Total Products
               </p>
@@ -1109,16 +1109,16 @@ export function Inventory() {
                 {products.length}
               </p>
             </div>
-            <div className="p-3 bg-brand-primary/10 rounded-xl text-brand-primary">
+            <div className="p-3 shrink-0 bg-brand-primary/10 rounded-xl text-brand-primary">
               <Package size={24} />
             </div>
           </div>
-          <div className="bg-[var(--bg-surface)] p-6 rounded-2xl border border-[var(--border-soft)] shadow-sm flex items-center justify-between">
-            <div>
+          <div className="bg-[var(--bg-surface)] p-6 rounded-2xl border border-[var(--border-soft)] shadow-sm flex items-center justify-between gap-3 min-w-0">
+            <div className="min-w-0">
               <p className="text-sm font-medium text-[var(--text-muted)]">
                 Value of Displayed Stock (Cost)
               </p>
-              <p className="text-2xl font-bold text-[var(--text-main)]">
+              <p className="text-xl xl:text-2xl font-bold text-[var(--text-main)] break-words">
                 <RevenueDisplay
                   amount={`${currencySymbol}${formatCurrency(
                     products.reduce(
@@ -1129,12 +1129,12 @@ export function Inventory() {
                 />
               </p>
             </div>
-            <div className="p-3 bg-emerald-500/10 rounded-xl text-emerald-500">
+            <div className="p-3 shrink-0 bg-emerald-500/10 rounded-xl text-emerald-500">
               <TrendingUp size={24} />
             </div>
           </div>
-          <div className="bg-[var(--bg-surface)] p-6 rounded-2xl border border-[var(--border-soft)] shadow-sm flex items-center justify-between">
-            <div>
+          <div className="bg-[var(--bg-surface)] p-6 rounded-2xl border border-[var(--border-soft)] shadow-sm flex items-center justify-between gap-3 min-w-0">
+            <div className="min-w-0">
               <p className="text-sm font-medium text-[var(--text-muted)]">
                 Items Needing Repair
               </p>
@@ -1145,15 +1145,17 @@ export function Inventory() {
                 )}
               </p>
             </div>
-            <div className="p-3 bg-rose-500/10 rounded-xl text-rose-500">
+            <div className="p-3 shrink-0 bg-rose-500/10 rounded-xl text-rose-500">
               <AlertTriangle size={24} />
             </div>
           </div>
         </div>
 
         {/* Filters & Search */}
-        <div className="bg-[var(--bg-surface)] p-4 rounded-2xl border border-[var(--border-soft)] shadow-sm flex flex-col md:flex-row gap-4">
-          <div className="relative flex-1">
+        {/* The search keeps at least 16rem and the filters wrap below it;
+            the filters used to squeeze it to one letter at laptop widths. */}
+        <div className="bg-[var(--bg-surface)] p-4 rounded-2xl border border-[var(--border-soft)] shadow-sm flex flex-wrap gap-4">
+          <div className="relative flex-[1_1_16rem] min-w-0">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-[var(--text-muted)]" />
             <input
               type="text"

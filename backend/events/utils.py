@@ -18,135 +18,53 @@ from django.db.models import Sum
 import requests
 
 
-from django.db.models.functions import Coalesce, Cast
-from django.db.models import DateField
-
-
 def compute_period_totals(organization, start, end):
-    from .models import Event, ExpenseLineItem
-    from payment.models import GeneralExpense, Invoice
+    """Dashboard P&L per currency for [start, end).
+
+    Uses the same rules as Analytics (analytics.views.billed_invoices and
+    expense_totals), so the two always agree: revenue is every billed
+    invoice issued in the period, expenses go by their own date.
+    """
+    import datetime as _dt
+
+    from analytics.views import Period, billed_invoices, expense_totals
 
     start_date = start.date() if hasattr(start, "date") else start
     end_date = end.date() if hasattr(end, "date") else end
+    # [start, end) to the inclusive range Period takes.
+    period = Period(start_date, end_date - _dt.timedelta(days=1), organization.tzinfo)
 
     org_currency = organization.currency.symbol if organization.currency else "$"
-
-    # 1. Standalone Revenue
-    standalone_rev_qs = (
-        Invoice.objects.filter(
-            organization=organization,
-            issue_date__gte=start,
-            issue_date__lt=end,
-            events__isnull=True,
-            booking__isnull=True,
-            status="paid",
-        )
-        .values("currency__symbol")
-        .annotate(total=Sum("total_amount"))
-    )
-
-    # 2. General Expenses
-    general_exp_total = GeneralExpense.objects.annotate(
-        effective_date=Coalesce("date", Cast("created_at", DateField()))
-    ).filter(
-        organization=organization,
-        effective_date__gte=start_date,
-        effective_date__lt=end_date,
-    ).exclude(
-        claim_status="rejected"
-    ).aggregate(
-        total=Sum("amount")
-    )[
-        "total"
-    ] or Decimal(
-        "0"
-    )
-
-    # 3. Project Revenue & Expenses
-    events_in_period = Event.objects.annotate(
-        effective_event_date=Coalesce(
-            "end_date", "start_date", Cast("created_at", DateField())
-        )
-    ).filter(
-        organization=organization,
-        effective_event_date__gte=start_date,
-        effective_event_date__lt=end_date,
-    )
-
-    revenue_by_event_qs = (
-        events_in_period.exclude(invoices__status="cancelled")
-        .values("event_id", "invoices__currency__symbol")
-        .annotate(total=Sum("invoices__total_amount"))
-    )
-
-    expenses_by_event = dict(
-        ExpenseLineItem.objects.filter(event__in=events_in_period)
-        .exclude(claim_status="rejected")
-        .values("event_id")
-        .annotate(total=Sum("amount"))
-        .values_list("event_id", "total")
-    )
-
-    # Grouping everything by currency
-    # Since expenses don't have currency, they default to org currency
     currency_totals = {}
 
-    def get_curr(sym):
-        return sym if sym else org_currency
-
     def init_curr(sym):
-        if sym not in currency_totals:
-            currency_totals[sym] = {
+        return currency_totals.setdefault(
+            sym,
+            {
                 "total_revenue": Decimal("0"),
                 "total_project_expenses": Decimal("0"),
                 "total_general_expenses": Decimal("0"),
                 "total_profit": Decimal("0"),
                 "total_loss": Decimal("0"),
-            }
+            },
+        )
 
-    for item in standalone_rev_qs:
-        sym = get_curr(item["currency__symbol"])
-        init_curr(sym)
-        val = item["total"] or Decimal("0")
-        currency_totals[sym]["total_revenue"] += val
-        currency_totals[sym]["total_profit"] += val
+    for item in (
+        billed_invoices(organization, period)
+        .values("currency__symbol")
+        .annotate(total=Sum("total_amount"))
+    ):
+        init_curr(item["currency__symbol"] or org_currency)["total_revenue"] += item[
+            "total"
+        ] or Decimal("0")
 
-    init_curr(org_currency)
-    currency_totals[org_currency]["total_general_expenses"] += general_exp_total
-    currency_totals[org_currency]["total_loss"] += general_exp_total
-    currency_totals[org_currency]["total_profit"] -= general_exp_total
+    # Expenses carry no currency: they are in the org's.
+    project_exp, general_exp = expense_totals(organization, period)
+    totals = init_curr(org_currency)
+    totals["total_project_expenses"] += project_exp
+    totals["total_general_expenses"] += general_exp
 
-    # event revenues
-    event_revenues = {}
-    for item in revenue_by_event_qs:
-        eid = item["event_id"]
-        sym = get_curr(item["invoices__currency__symbol"])
-        val = item["total"] or Decimal("0")
-        if eid not in event_revenues:
-            event_revenues[eid] = {}
-        if sym not in event_revenues[eid]:
-            event_revenues[eid][sym] = Decimal("0")
-        event_revenues[eid][sym] += val
-
-        init_curr(sym)
-        currency_totals[sym]["total_revenue"] += val
-
-    # event expenses
-    for eid, exp_val in expenses_by_event.items():
-        if exp_val is None:
-            exp_val = Decimal("0")
-        init_curr(org_currency)
-        currency_totals[org_currency]["total_project_expenses"] += exp_val
-
-        # for net profit/loss per event, it's complex if revenue is multi-currency
-        # and expense is single currency.
-        # We'll just subtract the expense from the org currency profit.
-        currency_totals[org_currency]["total_profit"] -= exp_val
-        currency_totals[org_currency]["total_loss"] += exp_val
-
-    # Wait, we need to correctly compute profit/loss.
-    # Actually, we can just compute profit/loss at the end for each currency:
-    for sym, totals in currency_totals.items():
+    for totals in currency_totals.values():
         net = (
             totals["total_revenue"]
             - totals["total_project_expenses"]

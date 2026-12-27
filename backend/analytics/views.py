@@ -98,21 +98,21 @@ def org_payments(org):
     ).distinct()
 
 
-def money_totals(org, p):
-    """Revenue (invoiced), cash collected, expenses and profit for a period."""
-    invoices = Invoice.objects.filter(
+def billed_invoices(org, p):
+    """The invoices that count as revenue in a period: every issued, part
+    paid or paid invoice, by issue date, whether it came from a booking, a
+    project or neither. The Dashboard and annual reports use the same rule."""
+    return Invoice.objects.filter(
         organization=org,
         status__in=BILLED,
         issue_date__gte=p.start_dt,
         issue_date__lt=p.end_dt,
     )
-    revenue = sum((i.total_amount for i in invoices.only("total_amount")), ZERO)
-    collected = sum(
-        org_payments(org)
-        .filter(payment_date__gte=p.start_dt, payment_date__lt=p.end_dt)
-        .values_list("amount", flat=True),
-        ZERO,
-    )
+
+
+def expense_totals(org, p):
+    """(project, general) expenses in a period, by the expense's own date
+    (created date if none); rejected claims are left out."""
     project_exp = general_exp = ZERO
     for amount, d, created in (
         ExpenseLineItem.objects.filter(organization=org)
@@ -128,6 +128,20 @@ def money_totals(org, p):
     ):
         if p.has(d or p.local(created)):
             general_exp += amount or ZERO
+    return project_exp, general_exp
+
+
+def money_totals(org, p):
+    """Revenue (invoiced), cash collected, expenses and profit for a period."""
+    invoices = billed_invoices(org, p)
+    revenue = sum((i.total_amount for i in invoices.only("total_amount")), ZERO)
+    collected = sum(
+        org_payments(org)
+        .filter(payment_date__gte=p.start_dt, payment_date__lt=p.end_dt)
+        .values_list("amount", flat=True),
+        ZERO,
+    )
+    project_exp, general_exp = expense_totals(org, p)
     expenses = project_exp + general_exp
     bookings = sum(
         1

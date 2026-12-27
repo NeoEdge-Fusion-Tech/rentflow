@@ -21,6 +21,7 @@ import { RevenueDisplay } from "../components/RevenueDisplay";
 export function Payments() {
   const [payments, setPayments] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const currencySymbol = localStorage.getItem("currencySymbol") || "$";
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(8);
@@ -51,10 +52,13 @@ export function Payments() {
   const fetchPayments = async () => {
     try {
       setIsLoading(true);
+      setLoadError(false);
       const res = await PaymentService.getAll();
       setPayments(res.data.results || res.data);
     } catch (e) {
       console.error(e);
+      // Never show a failed load as "No payments found".
+      setLoadError(true);
     } finally {
       setIsLoading(false);
     }
@@ -195,7 +199,9 @@ export function Payments() {
                     colSpan={6}
                     className="px-6 py-8 text-center text-[var(--text-muted)]"
                   >
-                    No payments found.
+                    {loadError
+                      ? "Payments couldn't be loaded."
+                      : "No payments found."}
                   </td>
                 </tr>
               ) : (
@@ -295,7 +301,9 @@ export function Payments() {
             </div>
           ) : payments.length === 0 ? (
             <div className="p-8 text-center text-[var(--text-muted)]">
-              No payments found.
+              {loadError
+                ? "Payments couldn't be loaded."
+                : "No payments found."}
             </div>
           ) : (
             payments

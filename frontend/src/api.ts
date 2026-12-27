@@ -345,6 +345,12 @@ export const ProductUnitService = {
 };
 
 export const BookingService = {
+  /** Take money on a booking: recorded on its invoice, with a receipt. */
+  recordPayment: (
+    id: number | string,
+    data: PaymentFields,
+    receipt?: File | null,
+  ) => postPayment(`/inventory/bookings/${id}/record_payment/`, data, receipt),
   getAll: (params?: any) => api.get("/inventory/bookings/", { params }),
   get: (id: number | string) => api.get(`/inventory/bookings/${id}/`),
   create: (data: any) => api.post("/inventory/bookings/", data),
@@ -456,6 +462,30 @@ export const AuthService = {
     api.post("/users/switch-organization/", data),
 };
 
+/** A payment taken on a booking or invoice (see RecordPaymentModal). */
+export interface PaymentFields {
+  amount: number;
+  method?: string;
+  payment_date?: string;
+  note?: string;
+}
+
+const postPayment = (
+  url: string,
+  data: PaymentFields,
+  receipt?: File | null,
+) => {
+  if (!receipt) return api.post(url, data);
+  const form = new FormData();
+  Object.entries(data).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== "") form.append(k, String(v));
+  });
+  form.append("receipt", receipt);
+  return api.post(url, form, {
+    headers: { "Content-Type": "multipart/form-data" },
+  });
+};
+
 export const PaymentService = {
   getAll: (params?: any) => api.get("/payment/payments/", { params }),
   create: (data: any) => api.post("/payment/payments/", data),
@@ -498,19 +528,9 @@ export const InvoiceService = {
   /** `receipt`: optional proof of payment (image or PDF), saved with it. */
   recordPayment: (
     id: number | string,
-    data: { amount: number; notes?: string },
+    data: PaymentFields,
     receipt?: File | null,
-  ) => {
-    if (!receipt)
-      return api.post(`/payment/invoices/${id}/record_payment/`, data);
-    const form = new FormData();
-    form.append("amount", String(data.amount));
-    if (data.notes) form.append("notes", data.notes);
-    form.append("receipt", receipt);
-    return api.post(`/payment/invoices/${id}/record_payment/`, form, {
-      headers: { "Content-Type": "multipart/form-data" },
-    });
-  },
+  ) => postPayment(`/payment/invoices/${id}/record_payment/`, data, receipt),
   /** `issue`: a real download, which issues a draft. Leave it off for previews. */
   download: (id: number | string, opts?: { issue?: boolean }) =>
     api.get(`/payment/invoices/${id}/download/`, {

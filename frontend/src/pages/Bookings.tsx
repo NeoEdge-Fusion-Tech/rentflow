@@ -40,9 +40,13 @@ import {
   Settings2,
   MessageSquare,
 } from "lucide-react";
-import { cn, localToISO } from "@/src/utils";
+import { cn, describePeriods, hirePeriods, localToISO } from "@/src/utils";
 import { PdfViewerModal } from "../components/PdfViewerModal";
 import { BookingAccessoryChecks } from "../components/BookingAccessoryChecks";
+import {
+  PAYMENT_METHODS,
+  RecordPaymentModal,
+} from "../components/RecordPaymentModal";
 
 import {
   BookingService,
@@ -81,6 +85,8 @@ export function Bookings() {
   const [activeTab, setActiveTab] = useState("All");
   const [isAddingBooking, setIsAddingBooking] = useState(false);
   const [selectedBooking, setSelectedBooking] = useState<any | null>(null);
+  // The booking a payment is being recorded for (RecordPaymentModal).
+  const [paymentBooking, setPaymentBooking] = useState<any | null>(null);
   const [showReceiptPreview, setShowReceiptPreview] = useState(false);
   const [pdfViewer, setPdfViewer] = useState<{
     title: string;
@@ -305,6 +311,7 @@ export function Bookings() {
     booking_title: "",
     status: "request",
     amount_paid: 0,
+    payment_method: "transfer",
     discount_amount: 0,
     discount_percentage: 0,
   });
@@ -408,6 +415,9 @@ export function Bookings() {
             ...newItems[index],
             available_qty: res.data.available_quantity,
             available_units: res.data.available_units,
+            unavailable_units: res.data.unavailable_units || [],
+            // Which product (and dates) the figures above are for.
+            availability_for: `${productId}|${formData.pickup_date}|${formData.return_date}`,
           };
         }
         return newItems;
@@ -415,6 +425,29 @@ export function Bookings() {
     } catch (e) {
       console.error("Failed to fetch availability", e);
     }
+  };
+
+  /** Why a unit picked on this line can't be booked, or null. Uses the
+   * same reasons the server gives when it refuses the booking. */
+  const unitProblem = (item: any): string | null => {
+    if (!item.product_id || !formData.pickup_date || !formData.return_date)
+      return null;
+    const loadedFor = `${item.product_id}|${formData.pickup_date}|${formData.return_date}`;
+    if (item.availability_for !== loadedFor) return null;
+    const free = new Set(
+      (item.available_units || []).map((u: any) => Number(u.product_unit_id)),
+    );
+    for (const id of (item.selected_unit_ids || []).map(Number)) {
+      if (free.has(id)) continue;
+      const u = (item.unavailable_units || []).find(
+        (x: any) => Number(x.product_unit_id) === id,
+      );
+      const label = u?.serial_number || u?.name || "This unit";
+      return `${label} can't be booked: ${
+        u?.reason || "not available for these dates"
+      }`;
+    }
+    return null;
   };
 
   // Re-fetch availability for all items when dates change
@@ -442,6 +475,18 @@ export function Bookings() {
     }
     if (bookingItems.length === 0) {
       showNotification("Please add at least one product.", "warning");
+      return false;
+    }
+    const blocked = bookingItems.map(unitProblem).find(Boolean);
+    if (blocked) {
+      showNotification(blocked, "warning");
+      return false;
+    }
+    if (Number(formData.amount_paid) > grandTotal) {
+      showNotification(
+        "The amount paid is more than the booking total.",
+        "warning",
+      );
       return false;
     }
     if (bookingItems.some((i) => !i.product_id)) {
@@ -506,14 +551,23 @@ export function Bookings() {
     });
   };
 
-  const isBookingFormValid = Boolean(
-    formData.client_id &&
-      formData.pickup_date &&
+  // Why the booking can't be saved yet ("" when it can). The button is
+  // disabled for exactly these reasons, and says which one.
+  const returnBeforePickup = Boolean(
+    formData.pickup_date &&
       formData.return_date &&
-      new Date(formData.pickup_date) < new Date(formData.return_date) &&
-      bookingItems.length > 0 &&
-      bookingItems.every((i) => i.product_id),
+      new Date(formData.pickup_date) >= new Date(formData.return_date),
   );
+  const bookingFormProblem = !formData.client_id
+    ? "Choose a client."
+    : !formData.pickup_date || !formData.return_date
+      ? "Set the pickup and return dates."
+      : returnBeforePickup
+        ? "The return date must be after the pickup date."
+        : bookingItems.length === 0 || !bookingItems.every((i) => i.product_id)
+          ? "Add a product to every line."
+          : "";
+  const isBookingFormValid = !bookingFormProblem;
 
   const buildUnitsPayload = (item: any) => {
     const productId = item.product_id || item.product;
@@ -573,7 +627,9 @@ export function Bookings() {
         contact_phone: formData.contact_phone,
         booking_title: formData.booking_title,
         status: formData.status,
-        amount_paid: formData.amount_paid,
+        // Recorded as a payment with its receipt, not typed onto the booking.
+        initial_payment: Number(formData.amount_paid) || 0,
+        initial_payment_method: formData.payment_method,
         discount_amount: formData.discount_amount,
         discount_percentage: formData.discount_percentage,
         items: bookingItems.map((item) => ({
@@ -637,25 +693,6 @@ export function Bookings() {
         selected_unit_ids: [],
       },
     ]);
-  };
-
-  const handleUpdateAmountPaid = async (
-    bookingId: number,
-    newAmountPaid: number,
-  ) => {
-    try {
-      setIsLoading(true);
-      const res = await BookingService.patch(bookingId, {
-        amount_paid: newAmountPaid,
-      });
-      // Update local state with the full response from backend (includes auto-calculated status)
-      setSelectedBooking(res.data);
-      fetchBookings();
-    } catch (e) {
-      showNotification("Failed to update amount paid", "error");
-    } finally {
-      setIsLoading(false);
-    }
   };
 
   // The booking and its invoice share one discount: saving it here also
@@ -742,8 +779,9 @@ export function Bookings() {
         units: buildUnitsPayload(item),
       }));
 
+      const { amount_paid: _paid, ...editable } = editFormData;
       const payload = {
-        ...editFormData,
+        ...editable,
         pickup_date: localToISO(editFormData.pickup_date),
         return_date: localToISO(editFormData.return_date),
         items: itemsUpdate,
@@ -808,11 +846,26 @@ export function Bookings() {
 
   const calculateEditTotal = () => {
     if (!editFormData?.items) return 0;
-    const itemsTotal = editFormData.items.reduce(
-      (acc: number, item: any) =>
-        acc + parseFloat(item.unit_price) * item.quantity_booked,
-      0,
-    );
+    const itemsTotal = editFormData.items.reduce((acc: number, item: any) => {
+      // Saved lines keep their pricing unit ("" = an old flat-priced line);
+      // new lines use the product's, as the server does.
+      const product = products.find(
+        (p) => String(p.product_id) === String(item.product_id || item.product),
+      );
+      const priceUnit =
+        item.price_unit !== undefined && item.booking_item_id
+          ? item.price_unit
+          : firstUnitOf(product)?.unit || "";
+      const periods = hirePeriods(
+        priceUnit,
+        editFormData.pickup_date,
+        editFormData.return_date,
+      );
+      return (
+        acc +
+        (parseFloat(item.unit_price) || 0) * item.quantity_booked * periods
+      );
+    }, 0);
     const discPercentage = selectedBooking?.discount_percentage || 0;
     const discAmount = parseFloat(selectedBooking?.discount_amount || 0);
 
@@ -907,6 +960,39 @@ export function Bookings() {
   // camera). The server adds them as their own lines on save; show them now,
   // priced the same way: a charged link costs the accessory's first unit's
   // rental price per piece, otherwise it's included free.
+  const firstUnitOf = (product: any) =>
+    [...(product?.units || [])].sort(
+      (a: any, b: any) => a.product_unit_id - b.product_unit_id,
+    )[0];
+
+  /** A line's price for the hire: rate x quantity x periods, as the server
+   * works it out (backend/inventory/pricing.py). */
+  const linePricing = (item: any) => {
+    const product = products.find(
+      (p) => String(p.product_id) === String(item.product_id),
+    );
+    const chosen = (product?.units || []).find((u: any) =>
+      (item.selected_unit_ids || [])
+        .map(Number)
+        .includes(Number(u.product_unit_id)),
+    );
+    const priceUnit = (chosen || firstUnitOf(product))?.unit || "";
+    const periods = hirePeriods(
+      priceUnit,
+      formData.pickup_date,
+      formData.return_date,
+    );
+    const rate = Number(item.unit_price) || 0;
+    const qty = Number(item.quantity_booked) || 0;
+    return {
+      priceUnit,
+      periods,
+      length: describePeriods(priceUnit, periods),
+      rate,
+      total: rate * qty * periods,
+    };
+  };
+
   const accessoryLines = (item: any) => {
     const product = products.find(
       (p) => String(p.product_id) === String(item.product_id),
@@ -914,17 +1000,22 @@ export function Bookings() {
     const qty = Number(item.quantity_booked) || 0;
     return (product?.linked_accessories || []).map((link: any) => {
       const acc = products.find((p) => p.product_id === link.accessory);
-      const firstUnit = [...(acc?.units || [])].sort(
-        (a: any, b: any) => a.product_unit_id - b.product_unit_id,
-      )[0];
+      const firstUnit = firstUnitOf(acc);
       const price = link.is_charged ? Number(firstUnit?.rental_price) || 0 : 0;
       const quantity = qty * (link.quantity || 1);
+      // Hired for as long as the item it goes with, at its own pricing unit.
+      const periods = hirePeriods(
+        firstUnit?.unit || "",
+        formData.pickup_date,
+        formData.return_date,
+      );
       return {
         name: link.accessory_name || acc?.name || "Accessory",
         quantity,
         is_charged: link.is_charged,
         price,
-        total: price * quantity,
+        length: describePeriods(firstUnit?.unit || "", periods),
+        total: price * quantity * periods,
       };
     });
   };
@@ -932,7 +1023,7 @@ export function Bookings() {
   const totalBeforeDiscount = bookingItems.reduce(
     (acc, item) =>
       acc +
-      item.unit_price * item.quantity_booked +
+      linePricing(item).total +
       accessoryLines(item).reduce((t: number, a: any) => t + a.total, 0),
     0,
   );
@@ -1078,26 +1169,30 @@ export function Bookings() {
           />
         </div>
 
-        <div className="flex items-center bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-xl p-1 gap-1 w-full md:w-auto">
-          <div className="flex items-center gap-2 px-3 border-r border-[var(--border-subtle)] mr-1">
+        {/* Wraps and shrinks on phones: the fixed row used to push the
+            whole page wider than the screen. */}
+        <div className="flex flex-wrap items-center bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-xl p-1 gap-1 w-full md:w-auto min-w-0">
+          <div className="flex items-center gap-2 px-3 sm:border-r border-[var(--border-subtle)] sm:mr-1">
             <Calendar className="w-4 h-4 text-[var(--text-muted)]" />
             <span className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest whitespace-nowrap">
               Pickup Window
             </span>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 flex-1 min-w-0">
             <input
               type="date"
+              aria-label="Pickup from"
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
-              className="h-9 px-3 bg-[var(--bg-app)] border-none rounded-lg text-xs font-bold text-[var(--text-main)] focus:ring-2 focus:ring-brand-primary/20 outline-none"
+              className="h-9 px-2 sm:px-3 flex-1 min-w-0 bg-[var(--bg-app)] border-none rounded-lg text-xs font-bold text-[var(--text-main)] focus:ring-2 focus:ring-brand-primary/20 outline-none"
             />
             <span className="text-[var(--border-soft)] font-bold">-</span>
             <input
               type="date"
+              aria-label="Pickup to"
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
-              className="h-9 px-3 bg-[var(--bg-app)] border-none rounded-lg text-xs font-bold text-[var(--text-main)] focus:ring-2 focus:ring-brand-primary/20 outline-none"
+              className="h-9 px-2 sm:px-3 flex-1 min-w-0 bg-[var(--bg-app)] border-none rounded-lg text-xs font-bold text-[var(--text-main)] focus:ring-2 focus:ring-brand-primary/20 outline-none"
             />
           </div>
         </div>
@@ -1497,7 +1592,7 @@ export function Bookings() {
                       </h3>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pl-11">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-5 sm:pl-11">
                       <div className="col-span-full">
                         <label className="block text-xs font-bold text-[var(--text-muted)] uppercase mb-2 ml-1">
                           Booking Title
@@ -1572,15 +1667,24 @@ export function Bookings() {
                           <input
                             type="datetime-local"
                             value={formData.return_date}
+                            min={formData.pickup_date || undefined}
                             onChange={(e) =>
                               setFormData({
                                 ...formData,
                                 return_date: e.target.value,
                               })
                             }
-                            className="w-full h-12 pl-11 pr-4 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-2xl outline-none focus:border-brand-primary text-sm font-medium text-[var(--text-main)] transition-all"
+                            className={cn(
+                              "w-full h-12 pl-11 pr-4 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-2xl outline-none focus:border-brand-primary text-sm font-medium text-[var(--text-main)] transition-all",
+                              returnBeforePickup && "border-rose-500",
+                            )}
                           />
                         </div>
+                        {returnBeforePickup && (
+                          <p className="text-xs font-bold text-rose-600 ml-1">
+                            The return date must be after the pickup date.
+                          </p>
+                        )}
                       </div>
                     </div>
                   </section>
@@ -1616,7 +1720,7 @@ export function Bookings() {
                       </button>
                     </div>
 
-                    <div className="space-y-4 pl-11">
+                    <div className="space-y-4 sm:pl-11">
                       {bookingItems.length === 0 && (
                         <div className="text-center py-10 bg-[var(--bg-app)] rounded-2xl border-2 border-dashed border-[var(--border-soft)]">
                           <p className="text-sm text-[var(--text-muted)] font-medium italic">
@@ -1628,7 +1732,7 @@ export function Bookings() {
                       {bookingItems.map((item, i) => (
                         <div
                           key={i}
-                          className="group relative bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-[1.25rem] p-5 hover:border-brand-primary transition-all hover:shadow-xl hover:shadow-brand-primary/5"
+                          className="group relative min-w-0 bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-[1.25rem] p-4 sm:p-5 hover:border-brand-primary transition-all hover:shadow-xl hover:shadow-brand-primary/5"
                         >
                           <div className="grid grid-cols-12 gap-5 items-start">
                             <div className="col-span-12 md:col-span-5 space-y-2">
@@ -1662,7 +1766,7 @@ export function Bookings() {
                                   className="w-full h-11 px-3 bg-[var(--bg-app)] border border-[var(--border-subtle)] rounded-xl outline-none focus:border-brand-primary text-sm font-bold text-[var(--text-main)] transition-all"
                                 />
                                 {activeDropdown === i && (
-                                  <div className="absolute z-50 left-0 right-0 sm:right-auto top-full mt-1 w-auto sm:min-w-[32rem] max-w-[calc(100vw-3rem)] bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl shadow-xl max-h-64 overflow-y-auto">
+                                  <div className="absolute z-50 left-0 right-0 md:right-auto top-full mt-1 w-auto md:min-w-[32rem] max-w-[calc(100vw-3rem)] bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl shadow-xl max-h-64 overflow-y-auto">
                                     {products
                                       .flatMap((p) =>
                                         (p.units || []).map((u: any) => ({
@@ -1815,47 +1919,68 @@ export function Bookings() {
 
                           {item.product_id && (
                             <div className="mt-4 pt-4 border-t border-[var(--border-soft)] flex flex-col md:flex-row md:items-center justify-between gap-3">
-                              <div className="flex items-center gap-2">
-                                <div
-                                  className={cn(
-                                    "w-2 h-2 rounded-full",
-                                    item.selected_unit_ids?.length > 0
-                                      ? "bg-emerald-500"
-                                      : item.available_qty <
-                                          item.quantity_booked
-                                        ? "bg-rose-500 animate-pulse"
-                                        : "bg-emerald-500",
-                                  )}
-                                />
-                                <span
-                                  className={cn(
-                                    "text-[11px] font-black uppercase tracking-tight",
-                                    item.selected_unit_ids?.length > 0
-                                      ? "text-emerald-600"
-                                      : item.available_qty <
-                                          item.quantity_booked
-                                        ? "text-rose-600"
-                                        : "text-emerald-600",
-                                  )}
-                                >
-                                  {formData.pickup_date && formData.return_date
-                                    ? item.selected_unit_ids?.length > 0
-                                      ? "UNIT ASSIGNED"
-                                      : item.available_qty <
-                                          item.quantity_booked
-                                        ? `OVERBOOKED: Only ${item.available_qty} left`
-                                        : `${item.available_qty} Units Available`
-                                    : "Set dates to check stock"}
-                                </span>
-                              </div>
-                              <div className="text-xs font-bold text-[var(--text-muted)] flex items-center gap-2">
+                              {unitProblem(item) ? (
+                                <div className="flex items-start gap-2">
+                                  <div className="w-2 h-2 mt-1 rounded-full bg-rose-500 shrink-0" />
+                                  <span className="text-[11px] font-black text-rose-600">
+                                    {unitProblem(item)}
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-2">
+                                  <div
+                                    className={cn(
+                                      "w-2 h-2 rounded-full",
+                                      item.selected_unit_ids?.length > 0
+                                        ? "bg-emerald-500"
+                                        : item.available_qty <
+                                            item.quantity_booked
+                                          ? "bg-rose-500 animate-pulse"
+                                          : "bg-emerald-500",
+                                    )}
+                                  />
+                                  <span
+                                    className={cn(
+                                      "text-[11px] font-black uppercase tracking-tight",
+                                      item.selected_unit_ids?.length > 0
+                                        ? "text-emerald-600"
+                                        : item.available_qty <
+                                            item.quantity_booked
+                                          ? "text-rose-600"
+                                          : "text-emerald-600",
+                                    )}
+                                  >
+                                    {formData.pickup_date &&
+                                    formData.return_date
+                                      ? item.selected_unit_ids?.length > 0
+                                        ? "UNIT ASSIGNED"
+                                        : item.available_qty <
+                                            item.quantity_booked
+                                          ? `OVERBOOKED: Only ${item.available_qty} left`
+                                          : `${item.available_qty} Units Available`
+                                      : "Set dates to check stock"}
+                                  </span>
+                                </div>
+                              )}
+                              <div className="text-xs font-bold text-[var(--text-muted)] flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
                                 <span className="uppercase tracking-widest text-[9px]">
                                   Subtotal
                                 </span>
+                                {linePricing(item).length && (
+                                  <span className="text-[11px] font-medium">
+                                    {currencySymbol}
+                                    {formatCurrency(linePricing(item).rate)}/
+                                    {linePricing(item).priceUnit.replace(
+                                      "per_",
+                                      "",
+                                    )}{" "}
+                                    × {linePricing(item).length}
+                                  </span>
+                                )}
                                 <span className="text-[var(--text-main)] text-sm font-black">
                                   <RevenueDisplay
                                     amount={`${currencySymbol}${formatCurrency(
-                                      item.unit_price * item.quantity_booked,
+                                      linePricing(item).total,
                                     )}`}
                                   />
                                 </span>
@@ -1878,6 +2003,9 @@ export function Bookings() {
                                       </span>
                                       <span className="text-[11px] text-[var(--text-muted)] shrink-0">
                                         goes with this
+                                        {a.is_charged &&
+                                          a.length &&
+                                          ` · ${a.length}`}
                                       </span>
                                     </span>
                                     <span
@@ -1918,7 +2046,7 @@ export function Bookings() {
                       </h3>
                     </div>
 
-                    <div className="space-y-4 pl-11">
+                    <div className="space-y-4 sm:pl-11">
                       <div className="grid grid-cols-2 gap-2 p-1 bg-[var(--bg-app)] rounded-[1.25rem] w-full md:w-64 border border-[var(--border-soft)]">
                         <button
                           onClick={() =>
@@ -2091,10 +2219,11 @@ export function Bookings() {
 
                           <div className="pt-4 mt-4 border-t border-[var(--border-soft)]">
                             <label className="block text-[10px] font-black text-[var(--text-muted)] uppercase mb-2">
-                              Amount Paid ({currencySymbol})
+                              Amount Paid Now ({currencySymbol})
                             </label>
                             <input
                               type="number"
+                              min="0"
                               value={formData.amount_paid}
                               onChange={(e) =>
                                 setFormData({
@@ -2107,6 +2236,36 @@ export function Bookings() {
                               }
                               className="w-full bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl p-3 text-sm outline-none focus:ring-2 focus:ring-brand-accent/30 focus:border-brand-accent transition-all font-black text-[var(--text-main)]"
                             />
+                            {Number(formData.amount_paid) > 0 && (
+                              <select
+                                value={formData.payment_method}
+                                onChange={(e) =>
+                                  setFormData({
+                                    ...formData,
+                                    payment_method: e.target.value,
+                                  })
+                                }
+                                aria-label="Payment method"
+                                className="mt-2 w-full bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl p-3 text-sm outline-none focus:border-brand-accent text-[var(--text-main)]"
+                              >
+                                {PAYMENT_METHODS.map((m) => (
+                                  <option key={m.value} value={m.value}>
+                                    {m.label}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            {Number(formData.amount_paid) > grandTotal && (
+                              <p className="mt-2 text-xs font-bold text-rose-600">
+                                That's more than the booking total.
+                              </p>
+                            )}
+                            {Number(formData.amount_paid) > 0 &&
+                              Number(formData.amount_paid) <= grandTotal && (
+                                <p className="mt-2 text-[11px] text-[var(--text-muted)]">
+                                  Saved as a payment, with a receipt.
+                                </p>
+                              )}
                           </div>
                         </div>
 
@@ -2207,11 +2366,21 @@ export function Bookings() {
                           className="hidden lg:flex w-full mt-6 h-16 bg-brand-primary text-brand-accent rounded-2xl font-black text-sm uppercase tracking-[0.3em] hover:opacity-90 active:scale-95 transition-all shadow-xl shadow-brand-primary/20 disabled:opacity-50 disabled:cursor-not-allowed items-center justify-center gap-3"
                         >
                           {isLoading ? (
-                            <div className="w-5 h-5 border-2 border-brand-primary/30 border-t-brand-primary rounded-full animate-spin" />
+                            <>
+                              {/* In the text colour: the old spinner matched
+                                  the button and the button looked blank. */}
+                              <div className="w-5 h-5 border-2 border-brand-accent/30 border-t-brand-accent rounded-full animate-spin" />
+                              SAVING…
+                            </>
                           ) : (
                             <>PROCEED BOOKING</>
                           )}
                         </button>
+                        {bookingFormProblem && (
+                          <p className="hidden lg:block mt-3 text-xs font-bold text-center text-rose-600">
+                            {bookingFormProblem}
+                          </p>
+                        )}
 
                         <p className="text-[10px] text-center text-slate-500 font-bold uppercase tracking-widest mt-4">
                           Authorized by{" "}
@@ -2234,6 +2403,11 @@ export function Bookings() {
 
             {/* On small screens the summary column scrolls away, so keep the
                 primary action pinned to the bottom of the modal. */}
+            {bookingFormProblem && (
+              <p className="lg:hidden px-6 pt-3 text-xs font-bold text-center text-rose-600 bg-[var(--bg-surface)] border-t border-[var(--border-subtle)]">
+                {bookingFormProblem}
+              </p>
+            )}
             <div className="lg:hidden flex gap-3 px-6 py-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0">
               <button
                 onClick={() => setIsAddingBooking(false)}
@@ -2247,7 +2421,10 @@ export function Bookings() {
                 className="flex-[2] py-3 bg-brand-primary text-brand-accent rounded-xl font-black text-xs uppercase tracking-[0.2em] hover:opacity-90 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 {isLoading ? (
-                  <div className="w-4 h-4 border-2 border-brand-accent/30 border-t-brand-accent rounded-full animate-spin" />
+                  <>
+                    <div className="w-4 h-4 border-2 border-brand-accent/30 border-t-brand-accent rounded-full animate-spin" />
+                    Saving…
+                  </>
                 ) : (
                   "Proceed Booking"
                 )}
@@ -2746,23 +2923,7 @@ export function Bookings() {
                       <label className="block text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
                         Amount Paid ({currencySymbol})
                       </label>
-                      {isManagingBooking ? (
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={editFormData?.amount_paid || 0}
-                          onChange={(e) =>
-                            setEditFormData({
-                              ...editFormData,
-                              amount_paid:
-                                e.target.value === ""
-                                  ? ("" as any)
-                                  : parseFloat(e.target.value) || 0,
-                            })
-                          }
-                          className="w-full h-11 px-4 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl outline-none focus:border-brand-primary text-sm font-bold text-emerald-500 transition-all shadow-sm"
-                        />
-                      ) : (
+                      <div className="flex items-center gap-3 flex-wrap">
                         <p className="text-xl font-black text-emerald-500 tracking-tight">
                           <RevenueDisplay
                             amount={`${currencySymbol}${formatCurrency(
@@ -2770,7 +2931,18 @@ export function Bookings() {
                             )}`}
                           />
                         </p>
-                      )}
+                        {parseFloat(selectedBooking.total_amount) -
+                          parseFloat(selectedBooking.amount_paid) >
+                          0 && (
+                          <button
+                            type="button"
+                            onClick={() => setPaymentBooking(selectedBooking)}
+                            className="px-3 py-1.5 text-[10px] font-black uppercase rounded-lg bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 hover:bg-emerald-500/20"
+                          >
+                            Record payment
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div>
                       <label className="block text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
@@ -2791,9 +2963,7 @@ export function Bookings() {
                             Math.max(
                               0,
                               parseFloat(selectedBooking.total_amount) -
-                                (isManagingBooking
-                                  ? editFormData?.amount_paid
-                                  : parseFloat(selectedBooking.amount_paid)),
+                                parseFloat(selectedBooking.amount_paid),
                             ),
                           )}`}
                         />
@@ -3965,37 +4135,20 @@ export function Bookings() {
                         <div className="flex flex-wrap gap-2 p-3 bg-[var(--bg-app)] rounded-2xl border border-[var(--border-soft)]">
                           <div className="flex-1 min-w-[140px] space-y-1">
                             <label className="block text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest">
-                              Update Amount Paid ({currencySymbol})
+                              Payment
                             </label>
-                            <div className="flex gap-2">
-                              <input
-                                id="amountPaidInput"
-                                type="number"
-                                step="0.01"
-                                defaultValue={selectedBooking.amount_paid || 0}
-                                className="flex-1 text-xs font-bold bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-xl px-3 py-2 outline-none focus:border-brand-primary transition-all text-[var(--text-main)]"
-                              />
-                              <button
-                                onClick={() => {
-                                  const inp = document.getElementById(
-                                    "amountPaidInput",
-                                  ) as HTMLInputElement;
-                                  const val = parseFloat(inp.value) || 0;
-                                  handleUpdateAmountPaid(
-                                    selectedBooking.booking_id,
-                                    val,
-                                  );
-                                }}
-                                disabled={isLoading}
-                                className="px-3 py-2 bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 font-black text-[10px] uppercase rounded-xl hover:bg-emerald-500/20 transition-all disabled:opacity-50 whitespace-nowrap"
-                              >
-                                {isLoading ? (
-                                  <div className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                                ) : (
-                                  "Save"
-                                )}
-                              </button>
-                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setPaymentBooking(selectedBooking)}
+                              disabled={
+                                parseFloat(selectedBooking.total_amount) -
+                                  parseFloat(selectedBooking.amount_paid) <=
+                                0
+                              }
+                              className="w-full px-3 py-2 bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 font-black text-[10px] uppercase rounded-xl hover:bg-emerald-500/20 transition-all disabled:opacity-50 whitespace-nowrap"
+                            >
+                              Record payment
+                            </button>
                           </div>
                           <div className="flex-1 min-w-[140px] space-y-1">
                             <label className="block text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest">
@@ -4453,15 +4606,21 @@ export function Bookings() {
                 </button>
               )} */}
 
-              <button
-                onClick={() =>
-                  handleUpdateStatus(lastCreatedBooking.booking_id, "confirmed")
-                }
-                className="w-full py-4 bg-brand-primary text-brand-accent font-black text-sm uppercase tracking-[0.2em] rounded-2xl hover:bg-brand-primary/90 transition-all flex items-center justify-center gap-3"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                Confirm Order
-              </button>
+              {/* Only a booking still waiting to be confirmed can be. */}
+              {["request", "booked"].includes(lastCreatedBooking.status) && (
+                <button
+                  onClick={() =>
+                    handleUpdateStatus(
+                      lastCreatedBooking.booking_id,
+                      "confirmed",
+                    )
+                  }
+                  className="w-full py-4 bg-brand-primary text-brand-accent font-black text-sm uppercase tracking-[0.2em] rounded-2xl hover:bg-brand-primary/90 transition-all flex items-center justify-center gap-3"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  Confirm Order
+                </button>
+              )}
 
               <button
                 onClick={() => {
@@ -4567,24 +4726,12 @@ export function Bookings() {
                   <label className="block text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1.5 pl-1">
                     Amount Paid ({currencySymbol})
                   </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={editingDoc.data.amount || 0}
-                    onChange={(e) =>
-                      setEditingDoc({
-                        ...editingDoc,
-                        data: {
-                          ...editingDoc.data,
-                          amount:
-                            e.target.value === ""
-                              ? ("" as any)
-                              : parseFloat(e.target.value) || 0,
-                        },
-                      })
-                    }
-                    className="w-full h-11 px-4 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl outline-none focus:border-brand-primary text-sm font-bold text-[var(--text-main)]"
-                  />
+                  {/* Fixed by its payment; a wrong payment is deleted and
+                      recorded again. */}
+                  <p className="h-11 px-4 flex items-center bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl text-sm font-bold text-[var(--text-muted)]">
+                    {currencySymbol}
+                    {formatCurrency(editingDoc.data.amount || 0)}
+                  </p>
                 </div>
               )}
 
@@ -4948,6 +5095,38 @@ export function Bookings() {
           onClose={() => setPdfViewer(null)}
         />
       )}
+
+      <RecordPaymentModal
+        open={!!paymentBooking}
+        onClose={() => setPaymentBooking(null)}
+        title={
+          paymentBooking
+            ? `Record payment · Booking #${paymentBooking.booking_id}`
+            : undefined
+        }
+        currencySymbol={currencySymbol}
+        balance={
+          paymentBooking
+            ? Math.max(
+                0,
+                parseFloat(paymentBooking.total_amount) -
+                  parseFloat(paymentBooking.amount_paid || 0),
+              )
+            : 0
+        }
+        onSubmit={async (data, receipt) => {
+          const res = await BookingService.recordPayment(
+            paymentBooking.booking_id,
+            data,
+            receipt,
+          );
+          if (selectedBooking?.booking_id === paymentBooking.booking_id) {
+            setSelectedBooking(res.data);
+          }
+          showNotification("Payment recorded, with its receipt", "success");
+          fetchBookings();
+        }}
+      />
     </div>
   );
 }

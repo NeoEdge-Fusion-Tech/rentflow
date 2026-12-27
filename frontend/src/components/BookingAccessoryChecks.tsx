@@ -138,6 +138,13 @@ function CheckRow({
             <>
               <CheckCircle2 className="w-3 h-3" /> Resolved
             </>
+          ) : check.quantity_damaged > 0 ? (
+            <>
+              <AlertTriangle className="w-3 h-3" />{" "}
+              {check.quantity > 1
+                ? `${check.quantity_damaged} damaged`
+                : "Damaged"}
+            </>
           ) : check.has_issues ? (
             "Flagged"
           ) : (
@@ -147,6 +154,12 @@ function CheckRow({
           )}
         </span>
       </div>
+
+      {check.quantity_damaged > 0 && (
+        <p className="mt-2 text-xs font-bold text-rose-600">
+          {check.quantity_damaged} of {check.quantity} came back damaged
+        </p>
+      )}
 
       {shortLines.length > 0 && (
         <ul className="mt-2 space-y-1">

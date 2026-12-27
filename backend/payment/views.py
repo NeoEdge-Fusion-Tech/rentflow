@@ -43,6 +43,28 @@ from config.pagination import StandardResultsSetPagination
 from config.filters import DateRangeOrderingFilter
 
 
+def parse_paid_on(value):
+    """A payment date from a form: a date (YYYY-MM-DD) or an ISO datetime."""
+    from datetime import datetime, time
+    from datetime import timezone as dt_timezone
+
+    from django.utils.dateparse import parse_date, parse_datetime
+
+    if not value:
+        return None
+    value = str(value)
+    when = parse_datetime(value)
+    if when is None:
+        day = parse_date(value)
+        if day is None:
+            return None
+        # Midday, so the date survives any time-zone shift.
+        when = datetime.combine(day, time(12))
+    if timezone.is_naive(when):
+        when = timezone.make_aware(when, dt_timezone.utc)
+    return when
+
+
 class PaymentViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = Payment.objects.all()
     serializer_class = PaymentSerializer
@@ -65,6 +87,7 @@ class PaymentViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 booking=booking,
                 amount=amount,
                 status="pending",
+                method="paystack",
                 created_by=request.user,
                 # Reference from Paystack
                 invoice_id=paystack_data["data"]["reference"],
@@ -442,65 +465,22 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 detail = e.detail[0] if isinstance(e.detail, list) else e.detail
                 return Response({"error": str(detail)}, status=400)
 
-        from decimal import Decimal, InvalidOperation
+        from . import ledger
 
         try:
-            amount = Decimal(str(amount))
-        except (TypeError, ValueError, InvalidOperation):
-            return Response({"error": "Invalid amount."}, status=400)
-
-        if amount <= 0:
-            return Response({"error": "Amount must be greater than zero."}, status=400)
-
-        if invoice.amount_left <= 0 or invoice.status == "paid":
-            return Response({"error": "Invoice is already fully paid."}, status=400)
-
-        if amount > invoice.amount_left:
-            return Response(
-                {
-                    "error": f"Amount exceeds remaining balance of {invoice.amount_left}."
-                },
-                status=400,
-            )
-
-        from django.db import transaction
-
-        with transaction.atomic():
-            # Taking money on a draft issues it, so the signals below can move
-            # it to partially_paid / paid (Invoice.save never leaves draft).
-            if invoice.status == "draft":
-                invoice.status = "issued"
-                invoice.save(update_fields=["status"])
-
-            payment = Payment.objects.create(
-                invoice_record=invoice,
-                booking=invoice.booking,
-                organization=invoice.organization,
+            ledger.record_payment(
+                invoice=invoice,
                 amount=amount,
-                status="completed",
-                payment_date=timezone.now(),
-                created_by=request.user,
+                user=request.user,
+                method=request.data.get("method") or "",
+                paid_on=parse_paid_on(request.data.get("payment_date")),
+                note=request.data.get("note") or request.data.get("notes") or "",
+                receipt_file=receipt_file,
+                receipt_mime=receipt_mime,
             )
-            if receipt_file is not None:
-                from django.contrib.contenttypes.models import ContentType
+        except ledger.PaymentError as e:
+            return Response({"error": str(e)}, status=400)
 
-                from attachments.models import Attachment
-
-                Attachment.objects.create(
-                    organization=invoice.organization,
-                    content_type=ContentType.objects.get_for_model(Payment),
-                    object_id=payment.pk,
-                    kind=Attachment.KIND_PAYMENT_RECEIPT,
-                    file=receipt_file,
-                    original_name=receipt_file.name[:255],
-                    mime_type=receipt_mime,
-                    size=receipt_file.size,
-                    uploaded_by=request.user,
-                )
-
-        # The Payment post_save signal recomputes amount_paid/status on the
-        # invoice and booking from the payment records; adding `amount` here
-        # as well would count it twice.
         invoice.refresh_from_db()
         return Response(InvoiceSerializer(invoice, context={"request": request}).data)
 
@@ -1133,6 +1113,7 @@ class PaystackWebhookView(APIView):
                     organization=invoice.organization,
                     amount=amount_paid,
                     status="completed",
+                    method="paystack",
                     payment_date=timezone.now(),
                     invoice_id=reference,
                 )

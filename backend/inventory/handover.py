@@ -173,22 +173,31 @@ def _flag_reason(lines):
     return ". ".join(parts)
 
 
-def record_check(booking_unit, stage, qty, lines, user, note=""):
-    """Record a check out / check in: who, when, how many, and the confirmed
-    accessories (no lines when the unit has none)."""
+def record_check(booking_unit, stage, qty, lines, user, note="", damaged=0):
+    """Record a check out / check in: who, when, how many (and on check in,
+    how many came back damaged), and the confirmed accessories (no lines
+    when the unit has none)."""
 
     losses = [ln for ln in lines if ln["issue"] in HandoverCheckLine.LOSS_ISSUES]
+    damaged = max(0, min(int(damaged or 0), qty))
+    reason = _flag_reason(lines)
+    if damaged:
+        item = booking_unit.product_unit
+        name = item.serial_number or item.name or item.product.name
+        came_back = f"{damaged} × {name} came back damaged"
+        reason = f"{came_back}. {reason}" if reason else came_back
     check = HandoverCheck.objects.create(
         organization_id=booking_unit.organization_id
         or booking_unit.product_unit.organization_id,
         booking_item_unit=booking_unit,
         stage=stage,
         quantity=qty,
+        quantity_damaged=damaged,
         note=note or None,
-        has_issues=bool(losses),
+        has_issues=bool(losses) or bool(damaged),
         is_incomplete=stage == HandoverCheck.STAGE_CHECK_IN
         and any(ln["is_critical"] for ln in losses),
-        flag_reason=_flag_reason(lines) or None,
+        flag_reason=reason or None,
         performed_by=user if getattr(user, "is_authenticated", False) else None,
     )
     HandoverCheckLine.objects.bulk_create(
@@ -218,4 +227,5 @@ def check_summary(check):
         "has_issues": check.has_issues,
         "is_incomplete": check.is_incomplete,
         "flag_reason": check.flag_reason,
+        "quantity_damaged": check.quantity_damaged,
     }

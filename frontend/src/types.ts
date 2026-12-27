@@ -276,6 +276,8 @@ export interface HandoverCheck {
   serial_number: string | null;
   stage: HandoverStage;
   quantity: number;
+  /** Of quantity, how many came back damaged (check in only). */
+  quantity_damaged: number;
   note: string | null;
   has_issues: boolean;
   is_incomplete: boolean;

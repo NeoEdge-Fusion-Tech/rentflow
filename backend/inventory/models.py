@@ -183,7 +183,17 @@ class Product(models.Model):
         Returns a list of specific ProductUnit instances that have availability for the given range.
         For single units, it's 1 or 0. For bulk units, it returns all bulk units with their available capacity.
         """
-        # Exclude units that are already fully assigned to overlapping BookingItemUnits
+        available, _ = self.unit_availability(start_date, end_date, exclude_booking_id)
+        return available
+
+    def unit_availability(self, start_date, end_date, exclude_booking_id=None):
+        """(available units, unavailable units with the reason) for a range.
+
+        Available units carry temp_available_qty. Each unavailable entry is
+        {product_unit_id, serial_number, name, reason}, the reason being
+        damage, maintenance, or the bookings holding it for those dates, so
+        the booking form and the save error can both say why.
+        """
         from .models import BookingItemUnit
 
         q = Q(
@@ -200,25 +210,49 @@ class Product(models.Model):
         if exclude_booking_id:
             q &= ~Q(booking_item__booking_id=exclude_booking_id)
 
-        # For bulk items, we need to know how many are reserved
-        reserved_counts = (
-            BookingItemUnit.objects.filter(q)
-            .values("product_unit_id")
-            .annotate(total_reserved=Sum("quantity"))
-        )
-        reserved_dict = {
-            rc["product_unit_id"]: rc["total_reserved"] for rc in reserved_counts
-        }
+        reserved_dict, holders = {}, {}
+        for unit_id, booking_id, qty in BookingItemUnit.objects.filter(q).values_list(
+            "product_unit_id", "booking_item__booking_id", "quantity"
+        ):
+            reserved_dict[unit_id] = reserved_dict.get(unit_id, 0) + (qty or 0)
+            holders.setdefault(unit_id, set()).add(booking_id)
 
-        available_units = []
-        for unit in self.units.exclude(status="damaged"):
+        available_units, unavailable = [], []
+        for unit in self.units.all():
+
+            def refuse(reason, unit=unit):
+                unavailable.append(
+                    {
+                        "product_unit_id": unit.product_unit_id,
+                        "serial_number": unit.serial_number,
+                        "name": unit.name,
+                        "reason": reason,
+                    }
+                )
+
+            if unit.status == "damaged" and unit.unit_type != "bulk":
+                refuse("marked damaged")
+                continue
+            if unit.status == "maintenance":
+                refuse("in maintenance")
+                continue
+            # Damaged pieces of bulk stock can't be hired out.
+            usable = unit.quantity
+            if unit.unit_type == "bulk":
+                usable = max(0, unit.quantity - (unit.quantity_damaged or 0))
             reserved = reserved_dict.get(unit.product_unit_id, 0)
-            if unit.quantity > reserved:
-                # Attach temporary availability info
-                unit.temp_available_qty = unit.quantity - reserved
+            if usable > reserved:
+                unit.temp_available_qty = usable - reserved
                 available_units.append(unit)
+            elif reserved:
+                refs = ", ".join(
+                    f"#{b}" for b in sorted(holders.get(unit.product_unit_id, ()))
+                )
+                refuse(f"booked on {refs} for these dates")
+            else:
+                refuse("all damaged")
 
-        return available_units
+        return available_units, unavailable
 
 
 class ProductUnit(models.Model):
@@ -419,7 +453,6 @@ class Booking(models.Model):
     contact_phone = models.CharField(max_length=50, blank=True, null=True)
     status_choices = [
         ("request", "Request"),
-        ("processed", "Processed"),
         # Guest paid the deposit online; awaiting vendor confirmation.
         ("booked", "Booked"),
         ("confirmed", "Confirmed"),
@@ -498,7 +531,14 @@ class BookingItem(models.Model):
         related_name="accessory_items",
     )
     quantity_booked = models.PositiveIntegerField()
+    # The rate per pricing period (see inventory/pricing.py).
     unit_price = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
+    # The pricing unit this line was booked with (per_day, per_hour...);
+    # blank on lines saved before hires were priced by length: flat price.
+    price_unit = models.CharField(max_length=20, blank=True, default="")
+    # Whole pricing periods from pickup to return (at least 1).
+    periods = models.PositiveIntegerField(default=1)
+    # unit_price x quantity_booked x periods.
     total_price = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     total_picked_up = models.PositiveIntegerField(default=0)
     total_returned = models.PositiveIntegerField(default=0)
@@ -720,6 +760,8 @@ class HandoverCheck(models.Model):
     stage = models.CharField(max_length=20, choices=STAGE_CHOICES)
     # Pieces handed over in this scan (always 1 for single units).
     quantity = models.PositiveIntegerField(default=1)
+    # Of `quantity`, how many came back damaged (check in only).
+    quantity_damaged = models.PositiveIntegerField(default=0)
     note = models.TextField(blank=True, null=True)
     # Any part missing or damaged.
     has_issues = models.BooleanField(default=False)
@@ -792,31 +834,6 @@ class HandoverCheckLine(models.Model):
     @property
     def shortfall(self):
         return max(0, self.expected_quantity - self.confirmed_quantity)
-
-
-@receiver([post_save, post_delete], sender=BookingItem)
-def update_product_availability_on_item_change(sender, instance, **kwargs):
-    if instance.product:
-        instance.product.save()
-
-
-@receiver([post_save, post_delete], sender=Booking)
-def update_product_availability_on_booking_change(sender, instance, **kwargs):
-    # Skip expensive product availability recalculation if the booking status hasn't changed
-    update_fields = kwargs.get("update_fields")
-    if update_fields is not None and "status" not in update_fields:
-        return
-
-    # This might be expensive, but necessary for the availability field to be current
-    for item in instance.items.all():
-        if item.product:
-            item.product.save()
-
-
-@receiver([post_save, post_delete], sender=BookingItemUnit)
-def update_product_availability_on_unit_item_change(sender, instance, **kwargs):
-    if instance.booking_item and instance.booking_item.product:
-        instance.booking_item.product.save()
 
 
 @receiver([post_save, post_delete], sender=BookingItemUnit)

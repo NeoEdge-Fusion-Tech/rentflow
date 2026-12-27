@@ -1,7 +1,7 @@
 from config.filters import DateRangeOrderingFilter
 from django.db import models
 from rest_framework import viewsets, permissions, filters, status
-from rest_framework.parsers import MultiPartParser, FormParser
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from .permissions import HasPaidSubscription
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -35,6 +35,7 @@ from django.utils import timezone
 from dateutil.relativedelta import relativedelta
 from django.db.models import Sum, Q, Count, F
 from django.db import transaction
+from .stock_rules import check_out_problem
 from .handover import (
     ChecklistOutOfDate,
     build_checklist,
@@ -132,9 +133,11 @@ class ProductCategoryViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         if not user.is_superuser:
             kwargs["organization"] = user.organization
         serializer.save(**kwargs)
+        self._reload(serializer)
 
     def perform_update(self, serializer):
         serializer.save(updated_by=self.request.user)
+        self._reload(serializer)
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
@@ -214,7 +217,7 @@ class ProductViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         available_qty = product.get_availability(
             start_date, end_date, exclude_booking_id=exclude_booking_id
         )
-        available_units = product.get_available_units(
+        available_units, unavailable_units = product.unit_availability(
             start_date, end_date, exclude_booking_id=exclude_booking_id
         )
 
@@ -239,6 +242,8 @@ class ProductViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
             "end_date": end_date,
             "available_quantity": available_qty,
             "total_good_condition": product.total_quantity_good_condition,
+            # Each with why it can't be booked (damaged, booked on #25...).
+            "unavailable_units": unavailable_units,
             "available_units": [
                 {
                     "product_unit_id": u.product_unit_id,
@@ -449,15 +454,31 @@ class BookingViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     ]
 
     def get_queryset(self):
+        # Everything the booking serializer reads, in a few queries rather
+        # than one per line, unit and product (slow on a remote database).
         return (
             super()
             .get_queryset()
+            .select_related(
+                "client",
+                "organization__currency",
+                "created_by",
+                "updated_by",
+            )
             .prefetch_related(
+                "items__product",
+                "items__parent_item__product",
+                "items__units__product_unit",
                 "items__units__handover_checks__lines",
                 "items__units__handover_checks__performed_by",
                 "items__units__handover_checks__resolved_by",
+                "invoices",
             )
         )
+
+    def _reload(self, serializer):
+        """Answer with the saved booking loaded the efficient way."""
+        serializer.instance = self.get_queryset().get(pk=serializer.instance.pk)
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -510,6 +531,50 @@ class BookingViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         serializer.save(updated_by=self.request.user)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        parser_classes=[JSONParser, MultiPartParser, FormParser],
+    )
+    def record_payment(self, request, pk=None):
+        """Take money on a booking. It is recorded against the booking's
+        invoice, so the booking, the invoice, the receipt and cash collected
+        all agree. Body as for invoices: amount, method, payment_date, note,
+        and an optional `receipt` file."""
+        from payment import ledger
+        from payment.views import parse_paid_on
+
+        booking = self.get_object()
+        invoice = ledger.main_invoice(booking)
+        if invoice is None:
+            return Response({"error": "This booking has no invoice."}, status=400)
+        receipt_file = request.FILES.get("receipt")
+        receipt_mime = None
+        if receipt_file is not None:
+            from attachments.serializers import validate_upload
+            from rest_framework import serializers as drf_serializers
+
+            try:
+                receipt_mime = validate_upload(receipt_file)
+            except drf_serializers.ValidationError as e:
+                detail = e.detail[0] if isinstance(e.detail, list) else e.detail
+                return Response({"error": str(detail)}, status=400)
+        try:
+            ledger.record_payment(
+                invoice=invoice,
+                amount=request.data.get("amount"),
+                user=request.user,
+                method=request.data.get("method") or "",
+                paid_on=parse_paid_on(request.data.get("payment_date")),
+                note=request.data.get("note") or "",
+                receipt_file=receipt_file,
+                receipt_mime=receipt_mime,
+            )
+        except ledger.PaymentError as e:
+            return Response({"error": str(e)}, status=400)
+        booking.refresh_from_db()
+        return Response(self.get_serializer(booking).data)
 
     @action(detail=False, methods=["post"])
     def send_reminders(self, request):
@@ -622,42 +687,42 @@ class TenantStatsAPIView(APIView):
         total_products = Product.objects.filter(organization_id=organization.id).count()
 
         # Granular Booking Stats
+        # One count per status, from the status list itself, so the counters
+        # always add up to the total.
         booking_stats = Booking.objects.filter(
             organization_id=organization.id
         ).aggregate(
             total=Count("booking_id"),
-            request=Count("booking_id", filter=Q(status="request")),
-            confirmed=Count("booking_id", filter=Q(status="confirmed")),
-            picked_up=Count("booking_id", filter=Q(status="picked_up")),
-            booked=Count("booking_id", filter=Q(status="booked")),
-            returned=Count("booking_id", filter=Q(status="returned")),
-            returned_incomplete=Count(
-                "booking_id", filter=Q(status="returned_incomplete")
-            ),
-            cancelled=Count("booking_id", filter=Q(status="cancelled")),
+            **{
+                value: Count("booking_id", filter=Q(status=value))
+                for value, _label in Booking.status_choices
+            },
         )
 
         # Active Bookings (Confirmed + Picked Up)
         active_bookings = booking_stats["confirmed"] + booking_stats["picked_up"]
 
-        # Monthly Revenue (sum of amount_paid for bookings created this month + standalone paid invoices)
-        today = timezone.now()
-        start_of_month = today.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        # Revenue follows the same rule as Analytics and the P&L dashboard:
+        # every billed invoice issued in the month (analytics.views).
+        from analytics.views import Period, billed_invoices
 
-        revenue_agg = Booking.objects.filter(
-            organization_id=organization.id, created_at__gte=start_of_month
-        ).aggregate(total=Sum("amount_paid"))
-        booking_revenue = revenue_agg["total"] or 0
+        tz = organization.tzinfo
+        today = timezone.now().astimezone(tz).date()
+        start_of_month = today.replace(day=1)
 
-        invoice_revenue_agg = Invoice.objects.filter(
-            organization_id=organization.id,
-            created_at__gte=start_of_month,
-            status="paid",
-            booking__isnull=True,
-        ).aggregate(total=Sum("total_amount"))
-        invoice_revenue = invoice_revenue_agg["total"] or 0
+        def month_revenue(first_day):
+            last_day = (first_day + relativedelta(months=1)) - datetime.timedelta(
+                days=1
+            )
+            period = Period(first_day, last_day, tz)
+            return float(
+                billed_invoices(organization, period).aggregate(t=Sum("total_amount"))[
+                    "t"
+                ]
+                or 0
+            )
 
-        monthly_revenue = float(booking_revenue) + float(invoice_revenue)
+        monthly_revenue = month_revenue(start_of_month)
 
         # Total Clients and Vendors
         total_clients = (
@@ -673,33 +738,19 @@ class TenantStatsAPIView(APIView):
         # Chart Data
         chart_data = []
         for i in range(5, -1, -1):
-            start = start_of_month - relativedelta(months=i)
-            end = start + relativedelta(months=1)
-
-            bookings_qs = Booking.objects.filter(
-                organization_id=organization.id,
-                created_at__gte=start,
-                created_at__lt=end,
+            first_day = start_of_month - relativedelta(months=i)
+            month_start = datetime.datetime.combine(
+                first_day, datetime.time.min, tzinfo=tz
             )
-            b_count = bookings_qs.count()
-            p_agg = bookings_qs.aggregate(total_rev=Sum("amount_paid"))
-
-            inv_agg = Invoice.objects.filter(
+            b_count = Booking.objects.filter(
                 organization_id=organization.id,
-                created_at__gte=start,
-                created_at__lt=end,
-                status="paid",
-                booking__isnull=True,
-            ).aggregate(total_rev=Sum("total_amount"))
-
-            total_rev = float(p_agg["total_rev"] or 0) + float(
-                inv_agg["total_rev"] or 0
-            )
-
+                created_at__gte=month_start,
+                created_at__lt=month_start + relativedelta(months=1),
+            ).count()
             chart_data.append(
                 {
-                    "name": start.strftime("%b"),
-                    "revenue": total_rev,
+                    "name": first_day.strftime("%b"),
+                    "revenue": month_revenue(first_day),
                     "bookings": b_count,
                 }
             )
@@ -713,7 +764,9 @@ class TenantStatsAPIView(APIView):
             recent_activity.append(
                 {
                     "title": f"Booking #{b.booking_id} {b.get_status_display()}",
-                    "time": b.updated_at.strftime("%I:%M %p"),
+                    # In the org's time zone, not the server's (UTC).
+                    "time": b.updated_at.astimezone(tz).strftime("%I:%M %p"),
+                    "timestamp": b.updated_at.isoformat(),
                     "type": "booking",
                 }
             )
@@ -963,6 +1016,12 @@ class ScanItemAPIView(APIView):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
 
+                problem = check_out_problem(unit, booking_unit, qty)
+                if problem:
+                    return Response(
+                        {"error": problem}, status=status.HTTP_400_BAD_REQUEST
+                    )
+
                 lines, prompt = self._checklist(
                     request, unit, booking_unit, HandoverCheck.STAGE_CHECK_OUT, qty
                 )
@@ -976,6 +1035,9 @@ class ScanItemAPIView(APIView):
                     unit.status = "rented"
                 booking_unit.pickup_date = timezone.now()
                 booking_unit.save()
+                # Recount what is out (sync_quantities) and the product's
+                # totals; before, a bulk check out never lowered "available".
+                unit.save()
 
                 # Update parent item pick-up count
                 item = booking_unit.booking_item
@@ -1028,6 +1090,13 @@ class ScanItemAPIView(APIView):
                     return Response(
                         {"error": "No pending booking found for this unit"},
                         status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                # Still out on another booking, or damaged: it can't go out.
+                problem = check_out_problem(unit, booking_unit)
+                if problem:
+                    return Response(
+                        {"error": problem}, status=status.HTTP_400_BAD_REQUEST
                     )
 
                 lines, prompt = self._checklist(
@@ -1150,6 +1219,7 @@ class ScanItemAPIView(APIView):
                     lines,
                     request.user,
                     request.data.get("checklist_note", ""),
+                    damaged=q_damaged,
                 )
 
                 booking_unit.quantity_returned_good += q_good
@@ -1253,6 +1323,7 @@ class ScanItemAPIView(APIView):
                     lines,
                     request.user,
                     request.data.get("checklist_note", ""),
+                    damaged=1 if condition == "damaged" else 0,
                 )
 
                 if condition == "damaged":

@@ -468,3 +468,196 @@ class BookingInvoiceSyncTest(TestCase):
         self.invoice.refresh_from_db()
         self.assertEqual(self.invoice.line_items.count(), 2)
         self.assertEqual(self.invoice.total_amount, Decimal("12500"))
+
+
+class PaymentsAreTheSourceOfTruthTest(TestCase):
+    """Tester issues 2, 3 and 11: every naira received is a Payment, with a
+    receipt, and the booking and invoice figures are worked out from them."""
+
+    # Same booking and invoice as BookingInvoiceSyncTest, without its tests.
+    setUp = BookingInvoiceSyncTest.setUp
+    _pay = BookingInvoiceSyncTest._pay
+
+    def _create_booking(self, **extra):
+        from django.utils import timezone
+
+        from inventory.models import Product, ProductUnit
+
+        hire = Product.objects.create(
+            organization=self.org, category=self.camera.category, name="Hire cam"
+        )
+        ProductUnit.objects.create(
+            product=hire, serial_number="HIRE-1", rental_price=Decimal("50000")
+        )
+        payload = {
+            "client": self.booking.client_id,
+            "pickup_date": timezone.now().isoformat(),
+            "return_date": (timezone.now() + timezone.timedelta(hours=6)).isoformat(),
+            "status": "confirmed",
+            "booking_title": "Test hire",
+            "items": [
+                {
+                    "product": hire.pk,
+                    "quantity_booked": 1,
+                    "unit_price": "50000",
+                }
+            ],
+        }
+        payload.update(extra)
+        return self.api.post("/api/inventory/bookings/", payload, format="json")
+
+    def test_amount_paid_on_new_booking_is_kept_as_a_payment(self):
+        from payment.models import Payment, Receipt
+
+        res = self._create_booking(
+            initial_payment="25000", initial_payment_method="cash"
+        )
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(Decimal(res.data["amount_paid"]), Decimal("25000"))
+        payment = Payment.objects.get(booking_id=res.data["booking_id"])
+        self.assertEqual(payment.method, "cash")
+        self.assertTrue(Receipt.objects.filter(payment=payment).exists())
+        invoice = Invoice.objects.get(booking_id=res.data["booking_id"])
+        self.assertEqual(invoice.amount_paid, Decimal("25000"))
+        self.assertEqual(invoice.status, "partially_paid")
+
+    def test_old_clients_sending_amount_paid_also_make_a_payment(self):
+        res = self._create_booking(amount_paid=25000)
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(Decimal(res.data["amount_paid"]), Decimal("25000"))
+
+    def test_paying_more_than_the_booking_is_refused_and_saves_nothing(self):
+        from inventory.models import Booking
+
+        before = Booking.objects.count()
+        res = self._create_booking(initial_payment="70000")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("initial_payment", res.data)
+        self.assertEqual(Booking.objects.count(), before)
+
+    def test_amount_paid_cannot_be_typed_onto_a_booking(self):
+        res = self.api.patch(
+            f"/api/inventory/bookings/{self.booking.pk}/",
+            {"amount_paid": "9000"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.booking.refresh_from_db()
+        self.assertEqual(self.booking.amount_paid, Decimal("0"))
+
+    def test_booking_record_payment_reaches_invoice_receipt_and_cash(self):
+        from payment.models import Payment, Receipt
+
+        res = self.api.post(
+            f"/api/inventory/bookings/{self.booking.pk}/record_payment/",
+            {
+                "amount": "5000",
+                "method": "transfer",
+                "payment_date": "2026-12-20",
+                "note": "First part",
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(Decimal(res.data["amount_paid"]), Decimal("5000"))
+        payment = Payment.objects.get(booking=self.booking)
+        self.assertEqual(payment.invoice_record_id, self.invoice.pk)
+        self.assertEqual(payment.payment_date.date().isoformat(), "2026-12-20")
+        self.assertEqual(payment.note, "First part")
+        self.assertTrue(Receipt.objects.filter(payment=payment).exists())
+        self.invoice.refresh_from_db()
+        self.assertEqual(self.invoice.amount_paid, Decimal("5000"))
+
+    def test_overpayment_and_bad_method_are_refused(self):
+        res = self._pay("70000")
+        self.assertEqual(res.status_code, 400)
+        res = self.api.post(
+            f"/api/payment/invoices/{self.invoice.pk}/record_payment/",
+            {"amount": "100", "method": "barter"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+
+    def test_future_payment_date_is_refused(self):
+        res = self.api.post(
+            f"/api/payment/invoices/{self.invoice.pk}/record_payment/",
+            {"amount": "100", "payment_date": "2099-01-01"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+
+    def test_deleting_a_payment_takes_it_off_booking_and_invoice(self):
+        from payment.models import Payment
+
+        self._pay("5000")
+        Payment.objects.get(booking=self.booking).delete()
+        self.booking.refresh_from_db()
+        self.invoice.refresh_from_db()
+        self.assertEqual(self.booking.amount_paid, Decimal("0"))
+        self.assertEqual(self.invoice.amount_paid, Decimal("0"))
+        self.assertEqual(self.invoice.status, "issued")
+
+    def test_no_hidden_payment_when_total_drops_to_zero(self):
+        from payment.models import Payment
+
+        self.booking.items.all().delete()
+        self.booking.total_amount = 0
+        self.booking.save()
+        self.assertFalse(Payment.objects.filter(booking=self.booking).exists())
+
+    def test_payments_list_loads_for_booking_payments(self):
+        # Tester issue 6: a booking payment with no invoice currency made the
+        # list fail (500), and the page showed "No payments found".
+        from payment.models import Payment
+
+        Payment.objects.create(
+            booking=self.booking, amount=Decimal("100"), status="completed"
+        )
+        res = self.api.get("/api/payment/payments/")
+        self.assertEqual(res.status_code, 200)
+        rows = res.data["results"] if isinstance(res.data, dict) else res.data
+        self.assertEqual(len(rows), 1)
+
+    def test_reconcile_records_a_payment_typed_onto_a_booking(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        from inventory.models import Booking
+        from payment.models import Payment, Receipt
+
+        # As the old form left it: money on the booking, no payment.
+        Booking.objects.filter(pk=self.booking.pk).update(amount_paid=Decimal("2500"))
+        out = StringIO()
+        call_command("reconcile_paid_amounts", stdout=out)
+        self.assertIn("payment of 2500.00 missing", out.getvalue())
+        self.assertFalse(Payment.objects.filter(booking=self.booking).exists())
+
+        call_command("reconcile_paid_amounts", "--apply", stdout=StringIO())
+        payment = Payment.objects.get(booking=self.booking)
+        self.assertEqual(payment.amount, Decimal("2500"))
+        self.assertTrue(Receipt.objects.filter(payment=payment).exists())
+        self.invoice.refresh_from_db()
+        self.assertEqual(self.invoice.amount_paid, Decimal("2500"))
+        out = StringIO()
+        call_command("reconcile_paid_amounts", stdout=out)
+        self.assertIn("Would add 0 missing", out.getvalue())
+
+    def test_invoice_pdf_shows_amount_paid_and_balance_due(self):
+        # Tester issue 5: the PDF said "Partially Paid" and nothing else.
+        import io
+
+        import pdfplumber
+
+        from payment.utils import generate_invoice_pdf
+
+        self._pay("5000")
+        self.invoice.refresh_from_db()
+        pdf = generate_invoice_pdf(self.invoice)
+        data = pdf.getvalue() if hasattr(pdf, "getvalue") else pdf
+        with pdfplumber.open(io.BytesIO(data)) as doc:
+            text = "\n".join(page.extract_text() or "" for page in doc.pages)
+        self.assertIn("Amount paid", text)
+        self.assertIn("5,000.00", text)
+        self.assertIn("Balance due", text)
+        self.assertIn("7,500.00", text)

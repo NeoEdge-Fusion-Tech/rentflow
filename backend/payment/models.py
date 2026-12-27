@@ -77,7 +77,20 @@ class Payment(models.Model):
         ],
         default="pending",
     )
-    payment_date = models.DateTimeField(auto_now_add=True)
+    METHOD_CHOICES = [
+        ("transfer", "Bank transfer"),
+        ("cash", "Cash"),
+        ("pos", "POS / card"),
+        ("paystack", "Paystack"),
+        ("cheque", "Cheque"),
+        ("other", "Other"),
+    ]
+    # When the money was received (may be earlier than when it was recorded).
+    payment_date = models.DateTimeField(default=timezone.now)
+    method = models.CharField(
+        max_length=20, choices=METHOD_CHOICES, blank=True, default=""
+    )
+    note = models.TextField(blank=True, default="")
     # Keeping for legacy compatibility if needed
     invoice_id = models.CharField(max_length=100, blank=True, null=True)
     receipt_id = models.CharField(max_length=100, blank=True, null=True)
@@ -189,11 +202,9 @@ class Invoice(models.Model):
             elif self.amount_paid == 0 and self.status in ["paid", "partially_paid"]:
                 self.status = "issued"
 
-        # Move booking to processed if invoice is issued
-        if self.status == "issued" and self.booking_id:
-            if self.booking.status == "request":
-                self.booking.status = "processed"
-                self.booking.save(update_fields=["status"])
+        # An invoice never changes its booking's status: a request stays a
+        # request until someone confirms it. (It used to move it to a hidden
+        # "processed" status the moment its invoice was created.)
 
         if not self.invoice_number:
             max_retries = 3
@@ -213,15 +224,8 @@ class Invoice(models.Model):
         else:
             super().save(*args, **kwargs)
 
-        if self.booking_id:
-            update_fields = kwargs.get("update_fields")
-            # Only sync if amount_paid is being explicitly updated, or if we are doing a full save
-            if update_fields is None or "amount_paid" in update_fields:
-                invoices = self.booking.invoices.exclude(status="cancelled")
-                total_paid = sum(inv.amount_paid for inv in invoices)
-                if self.booking.amount_paid != total_paid:
-                    self.booking.amount_paid = total_paid
-                    self.booking.save(update_fields=["amount_paid", "payment_status"])
+        # amount_paid is never copied to the booking from here: both are
+        # worked out from Payment records (see payment/ledger.py).
 
     @property
     def amount_left(self):

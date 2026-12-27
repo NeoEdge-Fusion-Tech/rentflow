@@ -111,8 +111,8 @@ class AnnualReportTestBase(TestCase):
 @mock.patch("django.utils.timezone.now", return_value=NOW)
 class FinancialBuilderTests(AnnualReportTestBase):
     def test_totals_monthly_and_comparison(self, _now):
-        # Paying an invoice auto-creates a Payment dated "now" (2027 here),
-        # so only the explicit April payment counts as collected in 2026.
+        # Only Payment records count as collected; an invoice saved as paid
+        # creates no payment of its own.
         self.seed_money()
         data = build_financial_report(self.org, 2026)
         s = data["summary"]

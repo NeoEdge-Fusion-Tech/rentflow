@@ -123,6 +123,7 @@ def start_payment(booking, email, amount, return_url):
         organization=org,
         amount=amount,
         status="pending",
+        method="paystack",
         invoice_id=reference,  # Paystack reference (existing convention)
     )
     return body["data"]["authorization_url"], reference

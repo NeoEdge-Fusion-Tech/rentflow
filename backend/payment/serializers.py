@@ -616,7 +616,9 @@ class ReceiptSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "organization_name",
             "breakdown",
         ]
-        read_only_fields = ["receipt_number", "issue_date"]
+        # A receipt states what its payment was: the amount (and which
+        # payment) can't be edited on the receipt, or the two would disagree.
+        read_only_fields = ["receipt_number", "issue_date", "amount", "payment"]
 
 
 class PaymentSerializer(TenantSerializerMixin, serializers.ModelSerializer):
@@ -642,8 +644,10 @@ class PaymentSerializer(TenantSerializerMixin, serializers.ModelSerializer):
     def get_currency_symbol(self, obj):
         if obj.invoice_record and obj.invoice_record.currency:
             return obj.invoice_record.currency.symbol
-        if obj.booking and obj.booking.currency:
-            return obj.booking.currency.symbol
+        # Bookings carry no currency of their own: they use the org's.
+        org = obj.organization or (obj.booking.organization if obj.booking else None)
+        if org and org.currency:
+            return org.currency.symbol
         if obj.organization and obj.organization.currency:
             return obj.organization.currency.symbol
         return "$"
@@ -658,6 +662,8 @@ class PaymentSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "amount",
             "status",
             "payment_date",
+            "method",
+            "note",
             "invoice_id",
             "invoice_record",
             "invoice_number",

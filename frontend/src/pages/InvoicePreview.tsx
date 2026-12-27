@@ -27,7 +27,7 @@ import {
 } from "../api";
 import { useNotification } from "../context/NotificationContext";
 import { PdfViewerModal } from "../components/PdfViewerModal";
-import { ReceiptFilePicker } from "../components/ReceiptFilePicker";
+import { RecordPaymentModal } from "../components/RecordPaymentModal";
 
 export function InvoicePreview() {
   const { id } = useParams();
@@ -43,9 +43,6 @@ export function InvoicePreview() {
   const [copied, setCopied] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
-  const [paymentAmount, setPaymentAmount] = useState("");
-  const [isRecordingPayment, setIsRecordingPayment] = useState(false);
-  const [paymentReceipt, setPaymentReceipt] = useState<File | null>(null);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -157,36 +154,6 @@ export function InvoicePreview() {
     setTimeout(() => setCopied(false), 2500);
   };
 
-  const handleRecordPayment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!id || !paymentAmount) return;
-    setIsRecordingPayment(true);
-    try {
-      const res = await InvoiceService.recordPayment(
-        id,
-        { amount: parseFloat(paymentAmount) },
-        paymentReceipt,
-      );
-      setInvoice(res.data);
-      setShowPaymentModal(false);
-      setPaymentAmount("");
-      setPaymentReceipt(null);
-      showNotification(
-        paymentReceipt
-          ? "Payment recorded with its receipt"
-          : "Payment recorded successfully",
-        "success",
-      );
-    } catch (err: any) {
-      showNotification(
-        err.response?.data?.error || "Failed to record payment",
-        "error",
-      );
-    } finally {
-      setIsRecordingPayment(false);
-    }
-  };
-
   const formatCurrency = (amount: number | string) => {
     const num = typeof amount === "string" ? parseFloat(amount) : amount;
     return (num || 0).toLocaleString(undefined, {
@@ -275,11 +242,7 @@ export function InvoicePreview() {
             )}
             {invoice.status !== "paid" && invoice.status !== "cancelled" && (
               <button
-                onClick={() => {
-                  setPaymentAmount(invoice.amount_left || invoice.total_amount);
-                  setPaymentReceipt(null);
-                  setShowPaymentModal(true);
-                }}
+                onClick={() => setShowPaymentModal(true)}
                 className="px-4 py-2 bg-emerald-600 text-white font-bold rounded-lg hover:bg-emerald-700 transition-all text-sm flex items-center gap-1.5 shadow-md shadow-emerald-500/20"
               >
                 <Check className="w-4 h-4" /> Record Payment
@@ -353,10 +316,6 @@ export function InvoicePreview() {
                       <button
                         onClick={() => {
                           setShowMobileMenu(false);
-                          setPaymentAmount(
-                            invoice.amount_left || invoice.total_amount,
-                          );
-                          setPaymentReceipt(null);
                           setShowPaymentModal(true);
                         }}
                         className="w-full text-left px-4 py-2.5 text-sm text-emerald-600 hover:bg-[var(--bg-app)] flex items-center gap-2 font-medium"
@@ -520,81 +479,22 @@ export function InvoicePreview() {
       )}
 
       {/* Record Payment Modal */}
-      {showPaymentModal && (
-        <div
-          className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50"
-          onClick={() => setShowPaymentModal(false)}
-        >
-          <div
-            className="bg-[var(--bg-surface)] rounded-2xl shadow-2xl border border-[var(--border-soft)] w-full max-w-sm max-h-[90vh] flex flex-col overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between p-6 border-b border-[var(--border-soft)] shrink-0">
-              <h3 className="text-lg font-bold text-[var(--text-main)]">
-                Record Payment
-              </h3>
-              <button
-                onClick={() => setShowPaymentModal(false)}
-                className="text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form
-              onSubmit={handleRecordPayment}
-              className="flex flex-col flex-1 min-h-0"
-            >
-              <div className="p-6 space-y-4 overflow-y-auto flex-1 min-h-0">
-                <div>
-                  <label className="block text-sm font-bold text-[var(--text-muted)] mb-1.5">
-                    Amount ({currencySymbol})
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    max={invoice.amount_left || invoice.total_amount}
-                    value={paymentAmount}
-                    onChange={(e) => setPaymentAmount(e.target.value)}
-                    className="w-full px-4 py-2.5 bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl outline-none focus:ring-2 focus:ring-brand-primary/10 focus:border-brand-primary"
-                    required
-                  />
-                  <p className="text-xs text-[var(--text-muted)] mt-1.5">
-                    Balance due: {currencySymbol}
-                    {formatCurrency(
-                      invoice.amount_left || invoice.total_amount,
-                    )}
-                  </p>
-                </div>
-                <ReceiptFilePicker
-                  file={paymentReceipt}
-                  onChange={setPaymentReceipt}
-                />
-              </div>
-              <div className="flex gap-3 p-6 border-t border-[var(--border-soft)] shrink-0 bg-[var(--bg-surface)]">
-                <button
-                  type="button"
-                  onClick={() => setShowPaymentModal(false)}
-                  className="flex-1 py-2.5 text-sm font-bold rounded-xl border border-[var(--border-soft)] text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={
-                    isRecordingPayment ||
-                    !paymentAmount ||
-                    parseFloat(paymentAmount) <= 0
-                  }
-                  className="flex-1 py-2.5 text-sm font-bold rounded-xl text-white bg-emerald-600 hover:bg-emerald-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {isRecordingPayment ? "Saving..." : "Record Payment"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <RecordPaymentModal
+        open={showPaymentModal}
+        onClose={() => setShowPaymentModal(false)}
+        currencySymbol={currencySymbol}
+        balance={parseFloat(invoice.amount_left ?? invoice.total_amount) || 0}
+        onSubmit={async (data, receipt) => {
+          const res = await InvoiceService.recordPayment(id!, data, receipt);
+          setInvoice(res.data);
+          showNotification(
+            receipt
+              ? "Payment recorded with its receipt"
+              : "Payment recorded successfully",
+            "success",
+          );
+        }}
+      />
     </>
   );
 }

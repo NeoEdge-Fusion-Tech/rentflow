@@ -1,9 +1,9 @@
-from django.db.models.signals import post_save
+from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 from inventory.models import Booking
 from .models import Payment, Invoice, Receipt
-from django.db.models import Sum
 from .utils import compute_invoice_totals
+from . import ledger
 
 # Invoices whose line items and totals still follow the booking. Once money
 # has been taken (partially_paid / paid) or the invoice is cancelled, the
@@ -78,20 +78,8 @@ def create_invoice_on_booking_creation(sender, instance, created, **kwargs):
                 updated_fields += ["discount_amount", "discount_percentage", "status"]
                 updated_fields += _apply_invoice_totals(invoice)
 
-            # Sync payment status to invoice
-            if instance.payment_status == "paid" and invoice.status != "paid":
-                invoice.status = "paid"
-                updated_fields.append("status")
-            elif instance.payment_status != "paid" and invoice.status == "paid":
-                invoice.status = (
-                    "issued"  # revert to issued if booking is no longer fully paid
-                )
-                updated_fields.append("status")
-
-            if invoice.amount_paid != instance.amount_paid:
-                invoice.amount_paid = instance.amount_paid
-                # Invoice.save derives status from amount_paid; persist it.
-                updated_fields += ["amount_paid", "status"]
+            # Money received is not copied here: the invoice and booking
+            # each work it out from Payment records (payment/ledger.py).
 
             if updated_fields:
                 invoice.save(update_fields=list(dict.fromkeys(updated_fields)))
@@ -114,78 +102,15 @@ def create_receipt_on_payment_completion(sender, instance, **kwargs):
             )
 
 
-@receiver(post_save, sender=Booking)
-def create_payment_on_booking_paid(sender, instance, **kwargs):
-    """
-    Automatically create a completed Payment record when a booking is marked as 'paid'
-    if no completed payment for the total amount exists yet.
-    """
-    if instance.payment_status == "paid":
-        # Check if we already have completed payments for this booking
-        existing_paid_total = (
-            Payment.objects.filter(booking=instance, status="completed").aggregate(
-                total=Sum("amount")
-            )["total"]
-            or 0
-        )
-
-        # If the total paid is less than the booking amount, create a payment for the difference
-        if existing_paid_total < instance.total_amount:
-            remaining = instance.total_amount - existing_paid_total
-            Payment.objects.create(
-                booking=instance,
-                amount=remaining,
-                status="completed",
-                invoice_id=f"AUTO-INV-{instance.booking_id}",
-                receipt_id=f"AUTO-REC-{instance.booking_id}",
-            )
+@receiver([post_save, post_delete], sender=Payment)
+def refresh_paid_amounts(sender, instance, **kwargs):
+    """Every payment saved or deleted re-derives what its booking and
+    invoice have received. Nothing else writes amount_paid."""
+    ledger.refresh_for_payment(instance)
 
 
-@receiver(post_save, sender=Payment)
-def update_booking_paid_amount(sender, instance, **kwargs):
-    """
-    Sync the linked Booking's amount_paid when a payment status changes.
-
-    Payments are the source of truth for amount_paid: callers create the
-    Payment and must not also add its amount to the booking/invoice by hand,
-    or it is counted twice. A booking-linked invoice gets its amount_paid from
-    the booking's post_save sync; a standalone invoice is summed here.
-    """
-    if instance.invoice_record_id and not instance.booking_id:
-        invoice = instance.invoice_record
-        total_paid = (
-            Payment.objects.filter(
-                invoice_record=invoice, status="completed"
-            ).aggregate(total=Sum("amount"))["total"]
-            or 0
-        )
-        if invoice.amount_paid != total_paid:
-            invoice.amount_paid = total_paid
-            invoice.save(update_fields=["amount_paid", "status"])
-
-    if instance.booking:
-        booking = instance.booking
-        total_paid = (
-            Payment.objects.filter(booking=booking, status="completed").aggregate(
-                total=Sum("amount")
-            )["total"]
-            or 0
-        )
-
-        if booking.amount_paid != total_paid:
-            booking.amount_paid = total_paid
-            booking.save(update_fields=["amount_paid", "payment_status"])
-        else:
-            # Booking already agrees, so its post_save sync won't run: bring
-            # the booking's invoice in line directly.
-            invoice = Invoice.objects.filter(booking=booking).first()
-            if invoice and invoice.amount_paid != total_paid:
-                invoice.amount_paid = total_paid
-                invoice.save(update_fields=["amount_paid", "status"])
-
-
-from django.db.models.signals import post_delete
 from inventory.models import BookingItem, BookingItemUnit
+from inventory.pricing import describe_periods
 from .models import InvoiceLineItem
 
 
@@ -198,6 +123,12 @@ def _unit_line_item_name(product, unit):
 
 
 def sync_booking_items_to_invoice(booking):
+    from inventory.batching import defer_invoice_sync
+
+    # While a whole booking is being saved, rebuild its invoice once at the
+    # end (inventory/batching.py), not once per line and unit.
+    if defer_invoice_sync(booking.pk):
+        return
     invoice = Invoice.objects.filter(booking=booking).first()
     # Only sync if invoice is in a mutable state
     if not invoice or invoice.status not in INVOICE_SYNCABLE_STATUSES:
@@ -231,6 +162,20 @@ def sync_booking_items_to_invoice(booking):
                 if not item.unit_price
                 else f"Goes with {item.parent_item.product.name}"
             )
+        # A line priced by hire length bills the whole hire per piece and
+        # says how it was worked out ("15,000.00 per day x 7 days").
+        periods = item.periods or 1
+        hire_price = item.unit_price * periods
+        hire_note = ""
+        length = describe_periods(item.price_unit, periods)
+        if length and item.unit_price:
+            per = item.price_unit.replace("per_", "")
+            hire_note = f"{item.unit_price:,.2f} per {per} × {length}"
+
+        def describe(*fallbacks):
+            text = accessory_note or next((f for f in fallbacks if f), "")
+            return " · ".join(p for p in (text, hire_note) if p)
+
         if booked_units:
             for biu in booked_units:
                 unit = biu.product_unit
@@ -238,13 +183,10 @@ def sync_booking_items_to_invoice(booking):
                 InvoiceLineItem.objects.create(
                     invoice=invoice,
                     name=_unit_line_item_name(item.product, unit),
-                    description=accessory_note
-                    or unit.description
-                    or item.product.description
-                    or "",
+                    description=describe(unit.description, item.product.description),
                     quantity=qty,
-                    unit_price=item.unit_price,
-                    total=item.unit_price * qty,
+                    unit_price=hire_price,
+                    total=hire_price * qty,
                     position=position,
                 )
                 position += 1
@@ -252,9 +194,9 @@ def sync_booking_items_to_invoice(booking):
             InvoiceLineItem.objects.create(
                 invoice=invoice,
                 name=item.product.name,
-                description=accessory_note or item.product.description or "",
+                description=describe(item.product.description),
                 quantity=item.quantity_booked,
-                unit_price=item.unit_price,
+                unit_price=hire_price,
                 total=item.total_price,
                 position=position,
             )
@@ -288,31 +230,6 @@ def update_invoice_on_booking_item_unit_delete(sender, instance, **kwargs):
         sync_booking_items_to_invoice(booking_item.booking)
 
 
-@receiver(post_save, sender=Invoice)
-def create_payment_on_invoice_paid(sender, instance, **kwargs):
-    """
-    Automatically create a completed Payment record when an invoice is marked as 'paid'
-    if no completed payment for the total amount exists yet.
-    """
-    if instance.status == "paid":
-        # Check if we already have completed payments for this invoice
-        existing_paid_total = (
-            Payment.objects.filter(
-                invoice_record=instance, status="completed"
-            ).aggregate(total=Sum("amount"))["total"]
-            or 0
-        )
-
-        # If the total paid is less than the invoice amount, create a payment for the difference
-        if existing_paid_total < instance.total_amount:
-            remaining = instance.total_amount - existing_paid_total
-            Payment.objects.create(
-                booking=instance.booking,
-                invoice_record=instance,
-                organization=instance.organization,
-                amount=remaining,
-                status="completed",
-                invoice_id=instance.invoice_number,
-                receipt_id=f"AUTO-REC-INV-{instance.invoice_id}",
-                created_by=instance.created_by,
-            )
+# No signal makes up payments. An invoice or booking is paid because its
+# Payment records add up (payment/ledger.py); a status alone never creates
+# money. Marking paid by hand goes through record_payment for what is left.

@@ -1,3 +1,4 @@
+from decimal import Decimal
 from rest_framework import serializers
 from .models import (
     ProductCategory,
@@ -18,6 +19,14 @@ from users.mixins import TenantSerializerMixin
 from .booking_rules import normalize_days
 from .booking_accessories import required_accessory_quantities, sync_accessory_items
 from .booking_totals import discounted_booking_total, recalculate_booking_total
+from .batching import booking_batch
+from .pricing import (
+    hire_periods,
+    hire_window,
+    line_total,
+    price_unit_for,
+    reprice_booking,
+)
 
 
 class OrganizationBookingSettingsSerializer(serializers.ModelSerializer):
@@ -570,6 +579,7 @@ class HandoverCheckSerializer(serializers.ModelSerializer):
             "serial_number",
             "stage",
             "quantity",
+            "quantity_damaged",
             "note",
             "has_issues",
             "is_incomplete",
@@ -618,6 +628,37 @@ class BookingItemUnitSerializer(TenantSerializerMixin, serializers.ModelSerializ
         ]
 
 
+def _price_line(item_data, pickup, return_date, keep_unit=None):
+    """Fill a line's rate (if missing), pricing unit, periods and total.
+
+    keep_unit: an existing line's pricing unit, kept as booked ('' = an old
+    flat-priced line). See inventory/pricing.py.
+    """
+    product = item_data.get("product")
+    if item_data.get("unit_price") is None:
+        first_unit = product.units.first() if product else None
+        item_data["unit_price"] = first_unit.rental_price if first_unit else 0
+    if keep_unit is not None:
+        price_unit = keep_unit
+    else:
+        chosen = next(
+            (
+                u.get("product_unit")
+                for u in item_data.get("units") or []
+                if u.get("product_unit") is not None
+            ),
+            None,
+        )
+        price_unit = price_unit_for(product, chosen)
+    periods = hire_periods(price_unit, pickup, return_date) if price_unit else 1
+    item_data["price_unit"] = price_unit
+    item_data["periods"] = periods
+    item_data["total_price"] = line_total(
+        item_data["unit_price"], item_data.get("quantity_booked"), periods
+    )
+    return item_data
+
+
 class BookingItemSerializer(TenantSerializerMixin, serializers.ModelSerializer):
     units = BookingItemUnitSerializer(many=True, required=False)
 
@@ -640,12 +681,14 @@ class BookingItemSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "product_name",
             "quantity_booked",
             "unit_price",
+            "price_unit",
+            "periods",
             "total_price",
             "units",
             "total_picked_up",
             "total_returned",
         ]
-        read_only_fields = ["total_price"]
+        read_only_fields = ["total_price", "price_unit", "periods"]
 
     def validate(self, data):
         # Default unit_price from product if not provided
@@ -653,8 +696,16 @@ class BookingItemSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             first_unit = data["product"].units.first()
             data["unit_price"] = first_unit.rental_price if first_unit else 0
 
-        # Calculate total_price
-        if data.get("unit_price") and data.get("quantity_booked"):
+        booking = data.get("booking") or getattr(self.instance, "booking", None)
+        if data.get("product") is not None and booking is not None:
+            keep = None
+            if self.instance and self.instance.product_id == data["product"].pk:
+                keep = self.instance.price_unit
+            data.setdefault(
+                "quantity_booked", getattr(self.instance, "quantity_booked", 0)
+            )
+            _price_line(data, *hire_window(booking), keep)
+        elif data.get("unit_price") and data.get("quantity_booked"):
             data["total_price"] = data["unit_price"] * data["quantity_booked"]
 
         return data
@@ -671,6 +722,19 @@ class ProductAvailabilitySerializer(serializers.Serializer):
 
 class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
     organization_id = serializers.IntegerField(read_only=True)
+    # Money taken while creating the booking. It is recorded as a Payment
+    # (with its receipt); amount_paid itself is read-only and always the sum
+    # of the booking's payments (payment/ledger.py).
+    initial_payment = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=0,
+        required=False,
+        write_only=True,
+    )
+    initial_payment_method = serializers.CharField(
+        required=False, allow_blank=True, write_only=True
+    )
     # Pieces booked / out / back, so a short return (188 of 200) shows on
     # the booking, not only in the validator.
     handover = serializers.SerializerMethodField()
@@ -778,6 +842,8 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "payment_status",
             "total_amount",
             "amount_paid",
+            "initial_payment",
+            "initial_payment_method",
             "discount_amount",
             "discount_percentage",
             "items",
@@ -803,6 +869,7 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         ]
         read_only_fields = [
             "total_amount",
+            "amount_paid",
             "payment_status",
             "note_for_org",
             "setup_date",
@@ -862,11 +929,12 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             exclude_id = self.instance.booking_id if self.instance else None
 
             # Use specific availability if dates are provided, otherwise fallback to total good condition
+            unavailable = []
             if pickup and return_date:
                 avail = product.get_availability(
                     pickup, return_date, exclude_booking_id=exclude_id
                 )
-                available_units_qs = product.get_available_units(
+                available_units_qs, unavailable = product.unit_availability(
                     pickup, return_date, exclude_booking_id=exclude_id
                 )
                 available_unit_ids = {
@@ -878,13 +946,12 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
                     u.product_unit_id: u.quantity_good
                     for u in product.units.exclude(status="damaged")
                 }
+            why = {u["product_unit_id"]: u["reason"] for u in unavailable}
 
-            if total_requested_qty > avail:
-                raise serializers.ValidationError(
-                    f"Overbooked: Only {avail} units of '{product.name}' are available for the selected configuration."
-                )
+            def unit_label(u):
+                return u.get("serial_number") or u.get("name") or product.name
 
-            # Check if specific units requested are available
+            # A specific unit first: its own reason is the most useful.
             for item in items_payload:
                 if item.get("product", None) == product:
                     for unit_data in item.get("units", []):
@@ -895,9 +962,27 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
                                 unit_obj.product_unit_id, 0
                             )
                             if qty_req > avail_qty_for_unit:
-                                raise serializers.ValidationError(
-                                    f"Overbooked: The specific unit '{unit_obj.serial_number or unit_obj.product_unit_id}' of '{product.name}' is not available for these dates."
+                                label = (
+                                    unit_obj.serial_number
+                                    or unit_obj.name
+                                    or product.name
                                 )
+                                reason = why.get(
+                                    unit_obj.product_unit_id,
+                                    "not available for these dates",
+                                )
+                                raise serializers.ValidationError(
+                                    f"{label} ({product.name}) can't be booked: {reason}."
+                                )
+
+            if total_requested_qty > avail:
+                reasons = "; ".join(
+                    f"{unit_label(u)} {u['reason']}" for u in unavailable[:3]
+                )
+                raise serializers.ValidationError(
+                    f"Only {avail} of '{product.name}' can be booked for these dates"
+                    + (f" ({reasons})." if reasons else ".")
+                )
 
         return data
 
@@ -912,19 +997,51 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         return [i for i in items if i.get("booking_item_id") not in accessory_ids]
 
     def create(self, validated_data):
+        from django.db import transaction
+
+        initial_payment = validated_data.pop("initial_payment", None) or 0
+        method = validated_data.pop("initial_payment_method", "") or ""
+        # Older clients sent the money as amount_paid; treat it the same way.
+        initial_payment = initial_payment or self.initial_data.get("amount_paid") or 0
+        with transaction.atomic():
+            # Invoice lines and stock totals once, after every line is saved.
+            with booking_batch():
+                booking = self._create_booking(validated_data)
+            if initial_payment and float(initial_payment) > 0:
+                self._take_initial_payment(booking, initial_payment, method)
+        booking.refresh_from_db()
+        return booking
+
+    def _take_initial_payment(self, booking, amount, method):
+        from payment import ledger
+
+        invoice = ledger.main_invoice(booking)
+        if invoice is None:
+            raise serializers.ValidationError(
+                {"initial_payment": "This booking has no invoice to pay."}
+            )
+        invoice.refresh_from_db()
+        request = self.context.get("request")
+        try:
+            ledger.record_payment(
+                invoice=invoice,
+                amount=amount,
+                user=getattr(request, "user", None),
+                method=method,
+            )
+        except ledger.PaymentError as e:
+            raise serializers.ValidationError({"initial_payment": str(e)})
+
+    def _create_booking(self, validated_data):
         items_data = validated_data.pop("items", [])
 
-        # Calculate total_amount from items
-        total = 0
-        for item in items_data:
-            product = item.get("product")
-            qty = item.get("quantity_booked", 0)
-            first_unit = product.units.first() if product else None
-            price = item.get("unit_price")
-            if price is None:
-                price = first_unit.rental_price if first_unit else 0
-            total += price * qty
+        pickup = validated_data.get("pickup_date")
+        return_date = validated_data.get("return_date")
+        for item_data in items_data:
+            _price_line(item_data, pickup, return_date)
 
+        # Calculate total_amount from items (rate x quantity x periods)
+        total = sum((i["total_price"] for i in items_data), Decimal("0"))
         validated_data["total_amount"] = discounted_booking_total(
             total,
             validated_data.get("discount_amount", 0),
@@ -934,13 +1051,6 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         booking = Booking.objects.create(**validated_data)
         for item_data in items_data:
             units_data = item_data.pop("units", [])
-            # Ensure price is set
-            if item_data.get("unit_price") is None:
-                first_unit = item_data["product"].units.first()
-                item_data["unit_price"] = first_unit.rental_price if first_unit else 0
-            item_data["total_price"] = (
-                item_data["unit_price"] * item_data["quantity_booked"]
-            )
             item_data.pop("booking_item_id", None)
 
             booking_item = BookingItem.objects.create(booking=booking, **item_data)
@@ -961,6 +1071,13 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         return booking
 
     def update(self, instance, validated_data):
+        from django.db import transaction
+
+        # Invoice lines and stock totals once, after every line is saved.
+        with transaction.atomic(), booking_batch():
+            return self._update_booking(instance, validated_data)
+
+    def _update_booking(self, instance, validated_data):
         items_data = validated_data.pop("items", None)
 
         # Update basic fields
@@ -981,15 +1098,18 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
                 item_id = item_data.get("booking_item_id")
                 units_data = item_data.pop("units", [])
 
-                # Default price
-                if item_data.get("unit_price") is None:
-                    first_unit = item_data["product"].units.first()
-                    item_data["unit_price"] = (
-                        first_unit.rental_price if first_unit else 0
-                    )
-                item_data["total_price"] = (
-                    item_data["unit_price"] * item_data["quantity_booked"]
+                existing = existing_items.get(item_id) if item_id else None
+                # A line keeps the pricing unit it was booked with unless
+                # its product changes (old lines stay a flat price).
+                keep = (
+                    existing.price_unit
+                    if existing is not None
+                    and existing.product_id == item_data["product"].pk
+                    else None
                 )
+                item_data["units"] = units_data
+                _price_line(item_data, *hire_window(instance), keep)
+                item_data.pop("units", None)
 
                 item_data.pop("booking_item_id", None)
                 if item_id and item_id in existing_items:
@@ -1048,6 +1168,8 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
 
             sync_accessory_items(instance)
 
+        # New dates change how many days (hours...) every line is hired for.
+        reprice_booking(instance)
         # Recalculate on every edit so a discount-only change updates the total.
         recalculate_booking_total(instance)
         instance.save()

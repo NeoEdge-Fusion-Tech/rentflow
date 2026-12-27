@@ -738,7 +738,10 @@ class SuperAdminStatsAPIView(APIView):
             recent_activity.append(
                 {
                     "title": f"[{b.organization.name}] Booking #{b.booking_id} {b.get_status_display()}",
-                    "time": b.updated_at.strftime("%I:%M %p"),
+                    # In that workspace's time zone, not the server's (UTC).
+                    "time": b.updated_at.astimezone(b.organization.tzinfo).strftime(
+                        "%I:%M %p"
+                    ),
                     "type": "booking",
                 }
             )

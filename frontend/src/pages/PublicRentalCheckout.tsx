@@ -12,6 +12,7 @@ import {
   openingStatus,
   checkBookingTime,
 } from "../components/OpeningHours";
+import { describePeriods, hirePeriods } from "../utils";
 
 // datetime-local values are wall-clock times in the customer's own zone.
 const toInstant = (value: string) => (value ? new Date(value).getTime() : NaN);
@@ -197,11 +198,21 @@ export function PublicRentalCheckout() {
   const currencySymbol: string | undefined = cart.find(
     (item: any) => item.product?.currency_symbol,
   )?.product?.currency_symbol;
-  const totalAmount = cart.reduce((acc: number, item: any) => {
-    const price =
-      item.unit?.rental_price || item.product.units?.[0]?.rental_price || 0;
-    return acc + price * item.quantity;
-  }, 0);
+  // Rate x quantity x hire length (setup to set down), as the server prices
+  // the request (backend/inventory/pricing.py).
+  const linePrice = (item: any) => {
+    const unit = item.unit || item.product.units?.[0];
+    const rate = Number(unit?.rental_price) || 0;
+    const periods = hirePeriods(unit?.unit, setupDateTime, setDownDateTime);
+    return {
+      total: rate * item.quantity * periods,
+      length: describePeriods(unit?.unit, periods),
+    };
+  };
+  const totalAmount = cart.reduce(
+    (acc: number, item: any) => acc + linePrice(item).total,
+    0,
+  );
 
   if (success && confirmation) {
     return (
@@ -629,7 +640,7 @@ export function PublicRentalCheckout() {
 
               <div className="space-y-4 mb-6">
                 {cart.map((item: any) => {
-                  const price = item.product.units?.[0]?.rental_price || 0;
+                  const { total, length } = linePrice(item);
                   return (
                     <div
                       key={item.product.product_id}
@@ -641,10 +652,11 @@ export function PublicRentalCheckout() {
                         </p>
                         <p className="text-sm text-[var(--text-muted)] mt-0.5">
                           Qty: {item.quantity}
+                          {length && ` · ${length}`}
                         </p>
                       </div>
                       <p className="font-bold text-[var(--text-main)]">
-                        {formatPrice(item.product, price * item.quantity)}
+                        {formatPrice(item.product, total)}
                       </p>
                     </div>
                   );
