@@ -302,6 +302,7 @@ ALLOW_STORE = [
     "sunnexajayi@gmail.com",
     "okerenomso@gmail.com",
     "adewumiolumide42@gmail.com",
+    "neoedgefusion+1@gmail.com",
     # Add allowed email addresses here:
 ]
 _env_allow_store = [
