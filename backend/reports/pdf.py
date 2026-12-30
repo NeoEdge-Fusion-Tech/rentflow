@@ -298,9 +298,14 @@ def _financial_story(data, st, f, tint):
                     f"Avg {f.money(s['average_invoice'])}",
                 ),
                 (
-                    "Outstanding",
+                    "Clients still owe",
                     f.money(s["outstanding"]),
                     f"{f.num(s['outstanding_count'])} unpaid invoices",
+                ),
+                (
+                    "You owe others",
+                    f.money((data.get("payables") or {}).get("owed_now", 0)),
+                    "Payables, when made",
                 ),
                 ("Bookings", f.num(s["bookings"]), vs("bookings")),
                 ("Projects", f.num(s["projects"]), None),

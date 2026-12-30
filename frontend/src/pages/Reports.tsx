@@ -119,6 +119,7 @@ async function downloadPdf(r: ReportSummary) {
 /* ------------------------------------------------------------------ */
 
 export function Reports() {
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const year = params.get("year") || "";
   const type = (params.get("type") || "") as ReportType | "";
@@ -128,7 +129,6 @@ export function Reports() {
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState<number | null>(null);
-  const [making, setMaking] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [isAdmin, setIsAdmin] = useState(false);
   useEffect(() => {
@@ -197,36 +197,10 @@ export function Reports() {
     }
   };
 
-  // Build a report from today's data and download it (issue 33).
-  const onMakeNow = async (kind: "financial" | "inventory") => {
+  // Build a report from today's data and open it in the app (issue 33).
+  const onMakeNow = (kind: "financial" | "inventory") => {
     const y = Number(year) || new Date().getFullYear();
-    setMaking(kind);
-    try {
-      const res = await ReportService.now({ year: y, report_type: kind });
-      const url = URL.createObjectURL(
-        new Blob([res.data], { type: "application/pdf" }),
-      );
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${y}-${kind}-report-so-far.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    } catch (err: any) {
-      let msg = "Couldn't make the report.";
-      const data = err.response?.data;
-      if (data instanceof Blob) {
-        try {
-          msg = JSON.parse(await data.text()).error || msg;
-        } catch {
-          /* keep the default */
-        }
-      }
-      showNotification(msg, "error");
-    } finally {
-      setMaking(null);
-    }
+    navigate(`/reports/now/${kind}?year=${y}`);
   };
 
   const onDownload = async (r: ReportSummary) => {
@@ -264,15 +238,10 @@ export function Reports() {
               <button
                 key={k}
                 type="button"
-                disabled={making !== null}
                 onClick={() => onMakeNow(k)}
                 className="flex items-center gap-1.5 px-3 h-9 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface)] text-xs font-bold text-brand-primary disabled:opacity-50"
               >
-                {making === k ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <FileBarChart2 className="w-3.5 h-3.5" />
-                )}
+                <Eye className="w-3.5 h-3.5" />
                 {k === "financial" ? "Financial" : "Inventory"} report{" "}
                 {year && Number(year) < new Date().getFullYear()
                   ? `for ${year}`
@@ -688,7 +657,11 @@ const tooltipStyle = {
 };
 
 export function ReportDetail() {
-  const { id } = useParams();
+  const { id, kind } = useParams();
+  const [search] = useSearchParams();
+  // /reports/now/:kind?year= is built from today's data and not saved.
+  const nowYear = Number(search.get("year")) || new Date().getFullYear();
+  const isNow = kind === "financial" || kind === "inventory";
   const navigate = useNavigate();
   const [report, setReport] = useState<(ReportSummary & { data: any }) | null>(
     null,
@@ -702,31 +675,46 @@ export function ReportDetail() {
   const { showNotification } = useNotification();
 
   useEffect(() => {
-    if (!id) return;
+    if (!id && !isNow) return;
     setReport(null);
     setError(null);
-    ReportService.get(id)
+    const load = isNow
+      ? ReportService.nowData({
+          year: nowYear,
+          report_type: kind as "financial" | "inventory",
+        })
+      : ReportService.get(id as string);
+    load
       .then((res) => {
         setReport(res.data);
         // Opening a report can clear its bell notification.
-        window.dispatchEvent(new Event("notifications:refresh"));
+        if (!isNow) window.dispatchEvent(new Event("notifications:refresh"));
       })
       .catch((e) =>
         setError(
-          e.response?.status === 404
-            ? "This report doesn't exist or belongs to another business."
-            : e.response?.status === 403
-              ? "You don't have access to reports."
-              : "Couldn't load this report.",
+          e.response?.data?.error ||
+            (e.response?.status === 404
+              ? "This report doesn't exist or belongs to another business."
+              : e.response?.status === 403
+                ? "You don't have access to reports."
+                : "Couldn't load this report."),
         ),
       );
-  }, [id]);
+  }, [id, isNow, kind, nowYear]);
+
+  const fetchPdf = () =>
+    isNow
+      ? ReportService.now({
+          year: nowYear,
+          report_type: kind as "financial" | "inventory",
+        })
+      : ReportService.pdf((report as ReportSummary).id);
 
   const openPdf = useCallback(async () => {
     if (!report) return;
     setPdf({ open: true, blob: null });
     try {
-      const res = await ReportService.pdf(report.id);
+      const res = await fetchPdf();
       setPdf({
         open: true,
         blob: new Blob([res.data], { type: "application/pdf" }),
@@ -735,13 +723,26 @@ export function ReportDetail() {
       setPdf({ open: false, blob: null });
       showNotification("Couldn't load the PDF.", "error");
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [report, showNotification]);
 
   const onDownload = async () => {
     if (!report) return;
     setDownloading(true);
     try {
-      await downloadPdf(report);
+      const res = await fetchPdf();
+      const url = URL.createObjectURL(
+        new Blob([res.data], { type: "application/pdf" }),
+      );
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${report.organization_name}-${report.year}-${
+        report.report_type
+      }-report${isNow ? "-so-far" : ""}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
     } catch {
       showNotification("Couldn't download the PDF.", "error");
     } finally {
@@ -771,7 +772,7 @@ export function ReportDetail() {
     );
 
   const meta = TYPE_META[report.report_type];
-  const filename = `${report.organization_name}-${report.year}-${report.report_type}-report.pdf`;
+  const soFar = Boolean((report as any).so_far);
 
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
@@ -796,8 +797,10 @@ export function ReportDetail() {
               {report.title}
             </h1>
             <p className="text-sm text-[var(--text-muted)]">
-              {report.organization_name} · 1 Jan – 31 Dec {report.year} ·
-              Generated {fmtDate(report.generated_at)}
+              {report.organization_name} · 1 Jan – {soFar ? "today" : "31 Dec"}{" "}
+              {report.year} ·{" "}
+              {isNow ? "Made now from today's figures, not saved" : "Generated"}{" "}
+              {!isNow && fmtDate(report.generated_at)}
             </p>
           </div>
         </div>
@@ -835,7 +838,9 @@ export function ReportDetail() {
         <PdfViewerModal
           title={report.title}
           blob={pdf.blob}
-          filename={filename}
+          filename={`${report.organization_name}-${report.year}-${
+            report.report_type
+          }-report${isNow ? "-so-far" : ""}.pdf`}
           onClose={() => setPdf({ open: false, blob: null })}
         />
       )}
@@ -882,10 +887,17 @@ function FinancialView({ report }: { report: ReportSummary & { data: any } }) {
           note={`Average ${f.money(s.average_invoice)}`}
         />
         <Kpi
-          label="Outstanding"
+          label="Clients still owe"
           value={f.money(s.outstanding)}
           note={`${f.num(s.outstanding_count)} unpaid invoices from ${d.year}`}
         />
+        {d.payables && (
+          <Kpi
+            label="You owe others"
+            value={f.money(d.payables.owed_now)}
+            note="Payables, when the report was made"
+          />
+        )}
       </div>
 
       <Section title="Monthly revenue, expenses and profit" icon={CalendarDays}>
@@ -1124,7 +1136,7 @@ function FinancialView({ report }: { report: ReportSummary & { data: any } }) {
                 render: (c: any) => f.money(c.billed),
               },
               {
-                label: "Outstanding",
+                label: "Still owes",
                 numeric: true,
                 render: (c: any) => f.money(c.outstanding),
               },
@@ -1244,11 +1256,54 @@ function FinancialView({ report }: { report: ReportSummary & { data: any } }) {
           </p>
         </Section>
       </div>
+      {d.payables && (
+        <Section title="What the business owes" icon={Wallet}>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {[
+              [`New debts in ${d.year}`, f.money(d.payables.new_debts)],
+              [`Paid back in ${d.year}`, f.money(d.payables.repaid)],
+              ["Still owed", f.money(d.payables.owed_now)],
+            ].map(([k, v]) => (
+              <div key={k} className="rounded-xl bg-[var(--bg-app)] p-3">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  {k}
+                </p>
+                <p className="text-lg font-black text-[var(--text-main)] tabular-nums">
+                  {v}
+                </p>
+              </div>
+            ))}
+          </div>
+          {d.payables.top_creditors?.length > 0 && (
+            <div className="mt-4">
+              <DataTable
+                cols={[
+                  { label: "Owed to", render: (c: any) => c.name },
+                  {
+                    label: "Still owed",
+                    numeric: true,
+                    render: (c: any) => f.money(c.outstanding),
+                  },
+                ]}
+                rows={d.payables.top_creditors}
+              />
+            </div>
+          )}
+          <p className="text-xs text-[var(--text-muted)] mt-3">
+            <Link to="/payables" className="text-brand-primary font-bold">
+              Open Payables
+            </Link>{" "}
+            for each person and what to pay next.
+          </p>
+        </Section>
+      )}
+
       <p className="text-xs text-[var(--text-muted)]">
         Revenue is the total of invoices issued in the year (issued, partially
         paid or paid). Cash collected is completed payments received in the
-        year. Outstanding is what was still unpaid on this year's invoices when
-        the report was generated.
+        year. "Clients still owe" is what was still unpaid on this year's
+        invoices when the report was made. "You owe others" is the opposite
+        direction: what the business owes people and suppliers (Payables).
       </p>
     </>
   );

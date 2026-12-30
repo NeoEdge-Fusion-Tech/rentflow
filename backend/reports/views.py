@@ -123,8 +123,9 @@ class AnnualReportViewSet(viewsets.ReadOnlyModelViewSet):
     @action(detail=False, methods=["get"])
     def now(self, request):
         """GET ?year=&report_type=financial|inventory: a report built now
-        from today's data, as a PDF, without waiting for 1 January (issue
-        33). For this year it covers 1 January to today. Nothing is saved."""
+        from today's data, without waiting for 1 January (issue 33). For this
+        year it covers 1 January to today. Nothing is saved. A PDF, or with
+        ?as=json the same data a saved report has, to view in the app."""
         from .builders import BUILDERS
 
         org = request.user.organization
@@ -142,14 +143,23 @@ class AnnualReportViewSet(viewsets.ReadOnlyModelViewSet):
         report_type = request.query_params.get("report_type") or "financial"
         if report_type not in AnnualReport.TYPES:
             return Response({"error": "Unknown report type."}, status=400)
+        data = BUILDERS[report_type](org, year)
+        currency = data.get("currency", {})
         report = AnnualReport(
             organization=org,
             year=year,
             report_type=report_type,
-            data=BUILDERS[report_type](org, year),
+            data=data,
+            currency_code=currency.get("code", ""),
+            currency_symbol=currency.get("symbol", ""),
             generated_at=timezone.now(),
         )
         report.so_far = year == today.year
+        if request.query_params.get("as") == "json":
+            body = AnnualReportDetailSerializer(report).data
+            body["so_far"] = report.so_far
+            body["through"] = today if report.so_far else None
+            return Response(body)
         content = generate_annual_report_pdf(report)
         response = HttpResponse(content, content_type="application/pdf")
         disposition = "inline" if request.query_params.get("inline") else "attachment"

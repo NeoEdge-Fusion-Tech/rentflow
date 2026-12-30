@@ -918,6 +918,9 @@ export const ReportService = {
   /** A report built from today's data, without waiting for 1 January. */
   now: (params: { year: number; report_type: "financial" | "inventory" }) =>
     api.get("/reports/annual/now/", { params, responseType: "blob" }),
+  /** The same report as data, to view in the app. */
+  nowData: (params: { year: number; report_type: "financial" | "inventory" }) =>
+    api.get("/reports/annual/now/", { params: { ...params, as: "json" } }),
   generate: (body: {
     year: number;
     organization?: number | string;

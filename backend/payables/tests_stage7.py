@@ -220,6 +220,15 @@ class Stage7MoneyTests(PayablesTestCase):
         )
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res["Content-Type"], "application/pdf")
+        # The same report as data, to view in the app.
+        view = self.api(self.admin).get(
+            f"/api/reports/annual/now/?year={date.today().year}&as=json"
+        )
+        self.assertEqual(view.status_code, 200)
+        self.assertTrue(view.data["so_far"])
+        self.assertIsNone(view.data["id"])
+        self.assertEqual(view.data["data"]["payables"]["owed_now"], 4000.0)
+        self.assertIn("summary", view.data["data"])
 
     def test_client_portal_password_login_is_closed(self):
         res = self.api(self.admin).post(

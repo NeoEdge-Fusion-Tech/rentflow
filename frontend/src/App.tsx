@@ -604,6 +604,7 @@ function AppLayout() {
                 <Route path="/payables" element={<Payables />} />
                 <Route path="/analytics" element={<Analytics />} />
                 <Route path="/reports" element={<Reports />} />
+                <Route path="/reports/now/:kind" element={<ReportDetail />} />
                 <Route path="/reports/:id" element={<ReportDetail />} />
                 <Route path="/feedback-forms" element={<FeedbackForms />} />
                 <Route path="/task-checklist" element={<TaskChecklist />} />
