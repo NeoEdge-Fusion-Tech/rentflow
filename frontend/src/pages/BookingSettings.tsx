@@ -47,6 +47,8 @@ export function BookingSettings() {
     is_accepting_requests: true,
     online_payments_enabled: true,
     deposit_percent: 100,
+    free_cancel_days: 7,
+    late_fee_per_day: null as string | null,
     public_url_slug: "",
     storefront_name: "",
   });
@@ -55,10 +57,17 @@ export function BookingSettings() {
     fetchSettings();
   }, []);
 
+  // The saved address, or the org id when none is set (issue 80). Typed but
+  // unsaved changes aren't live yet, so they're not what gets copied.
+  const [storeKey, setStoreKey] = useState("");
+
   const fetchSettings = async () => {
     try {
       const res = await api.get("/inventory/booking-settings/");
       if (res.data) {
+        setStoreKey(
+          res.data.public_url_slug || String(res.data.organization_id || ""),
+        );
         const days = parseDays(res.data.available_days);
         setSettings({
           available_days: days.length ? days : WEEKDAYS,
@@ -67,6 +76,8 @@ export function BookingSettings() {
           is_accepting_requests: res.data.is_accepting_requests ?? true,
           online_payments_enabled: res.data.online_payments_enabled ?? true,
           deposit_percent: res.data.deposit_percent ?? 100,
+          free_cancel_days: res.data.free_cancel_days ?? 7,
+          late_fee_per_day: res.data.late_fee_per_day ?? null,
           public_url_slug: res.data.public_url_slug || "",
           storefront_name: res.data.storefront_name || "",
         });
@@ -81,7 +92,11 @@ export function BookingSettings() {
     if (!isFormValid) return;
     setLoading(true);
     try {
-      await api.put("/inventory/booking-settings/", settings);
+      const saved = await api.put("/inventory/booking-settings/", settings);
+      setStoreKey(
+        saved.data?.public_url_slug ||
+          String(saved.data?.organization_id || storeKey),
+      );
       showNotification("Booking settings updated successfully", "success");
     } catch (e: any) {
       console.error(e);
@@ -114,10 +129,9 @@ export function BookingSettings() {
     !settings.close_time ||
     settings.open_time < settings.close_time;
   const depositValid =
-    !settings.online_payments_enabled ||
-    (Number.isInteger(settings.deposit_percent) &&
-      settings.deposit_percent >= 1 &&
-      settings.deposit_percent <= 100);
+    Number.isInteger(settings.deposit_percent) &&
+    settings.deposit_percent >= 0 &&
+    settings.deposit_percent <= 100;
   const isFormValid =
     settings.available_days.length > 0 && hoursValid && depositValid;
 
@@ -187,92 +201,119 @@ export function BookingSettings() {
           </div>
 
           {/* Online payments */}
-          <div className="pt-6 border-t border-[var(--border-soft)]">
+          <div className="pt-6 border-t border-[var(--border-soft)] space-y-4">
             <h3 className="font-bold text-[var(--text-main)] flex items-center gap-2 mb-1">
               <CreditCard className="w-5 h-5 text-brand-primary" />
-              Online Payments
+              Deposits and cancelling (store bookings)
             </h3>
-            <p className="text-xs text-[var(--text-muted)] mb-3">
-              Let guests pay when they book from your storefront or the
-              marketplace. Paid bookings are marked <strong>Booked</strong>, and
-              the guest is emailed their invoice and receipt.
+            <p className="text-xs text-[var(--text-main)] bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl p-3">
+              <strong>Where the money goes:</strong> customers pay you directly,
+              by bank transfer to your account in Settings → Bank accounts. It's
+              shown on their booking page once they agree. Paying online through
+              the store is switched off for now, and NeoOps never holds your
+              money.
             </p>
-            <label className="flex items-center gap-3 p-3 border border-[var(--border-soft)] rounded-xl bg-[var(--bg-app)] cursor-pointer w-fit">
-              <input
-                type="checkbox"
-                checked={settings.online_payments_enabled}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    online_payments_enabled: e.target.checked,
-                  })
-                }
-                className="w-5 h-5 accent-brand-primary cursor-pointer"
-              />
-              <span className="text-sm font-medium text-[var(--text-main)]">
-                {settings.online_payments_enabled
-                  ? "Guests can pay online or just send a request"
-                  : "Requests only (no online payment)"}
-              </span>
-            </label>
-            {settings.online_payments_enabled && (
-              <div className="mt-4">
-                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                  Amount paid upfront (% of booking total)
-                </label>
-                <div className="flex items-center gap-3 flex-wrap">
-                  <div className="relative w-32">
-                    <input
-                      type="number"
-                      min={1}
-                      max={100}
-                      value={settings.deposit_percent}
-                      onChange={(e) =>
-                        setSettings({
-                          ...settings,
-                          deposit_percent: Number(e.target.value),
-                        })
-                      }
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl p-2 pr-8 outline-none focus:border-brand-primary text-[var(--text-main)]"
-                    />
-                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] text-sm">
-                      %
-                    </span>
-                  </div>
-                  <div className="flex gap-2">
-                    {[25, 50, 100].map((p) => (
-                      <button
-                        key={p}
-                        type="button"
-                        onClick={() =>
-                          setSettings({ ...settings, deposit_percent: p })
-                        }
-                        className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
-                          settings.deposit_percent === p
-                            ? "bg-brand-primary text-[var(--text-on-brand)] border-brand-primary"
-                            : "border-[var(--border-soft)] text-[var(--text-muted)] hover:text-[var(--text-main)]"
-                        }`}
-                      >
-                        {p === 100 ? "Full payment" : `${p}%`}
-                      </button>
-                    ))}
-                  </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                Deposit to secure a booking (% of the total)
+              </label>
+              <div className="flex items-center gap-3 flex-wrap">
+                <div className="relative w-32">
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={settings.deposit_percent}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        deposit_percent: Number(e.target.value),
+                      })
+                    }
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl p-2 pr-8 outline-none focus:border-brand-primary text-[var(--text-main)]"
+                  />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] text-sm">
+                    %
+                  </span>
                 </div>
-                <p
-                  className={`text-xs mt-2 ${
-                    depositValid
-                      ? "text-[var(--text-muted)]"
-                      : "text-rose-500 font-medium"
-                  }`}
-                >
-                  {depositValid
-                    ? settings.deposit_percent === 100
-                      ? "Guests pay the full amount when booking."
-                      : `Guests pay ${settings.deposit_percent}% now; the booking shows as partially paid until the balance is settled.`
-                    : "Enter a whole percentage between 1 and 100."}
+                <div className="flex gap-2">
+                  {[0, 25, 50, 100].map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() =>
+                        setSettings({ ...settings, deposit_percent: p })
+                      }
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                        settings.deposit_percent === p
+                          ? "bg-brand-primary text-[var(--text-on-brand)] border-brand-primary"
+                          : "border-[var(--border-soft)] text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                      }`}
+                    >
+                      {p === 0 ? "None" : p === 100 ? "Full" : `${p}%`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <p
+                className={`text-xs mt-2 ${
+                  depositValid
+                    ? "text-[var(--text-muted)]"
+                    : "text-rose-500 font-medium"
+                }`}
+              >
+                {depositValid
+                  ? settings.deposit_percent === 0
+                    ? "No deposit: a booking is confirmed as soon as the customer agrees. If they cancel, you keep nothing."
+                    : "If the customer cancels late, this is the most you can keep. The booking is confirmed once the deposit is in."
+                  : "Enter a whole percentage between 0 and 100."}
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                  Free cancellation up to (days before pick-up)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={60}
+                  value={settings.free_cancel_days}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      free_cancel_days: Number(e.target.value),
+                    })
+                  }
+                  className="w-32 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl p-2 outline-none focus:border-brand-primary text-[var(--text-main)]"
+                />
+                <p className="text-xs text-[var(--text-muted)] mt-1">
+                  Customers who cancel earlier get everything back.
                 </p>
               </div>
-            )}
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                  Late return fee, per item per day (optional)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={settings.late_fee_per_day ?? ""}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      late_fee_per_day:
+                        e.target.value === "" ? null : e.target.value,
+                    })
+                  }
+                  className="w-40 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl p-2 outline-none focus:border-brand-primary text-[var(--text-main)]"
+                />
+                <p className="text-xs text-[var(--text-muted)] mt-1">
+                  Shown in the booking agreement.
+                </p>
+              </div>
+            </div>
           </div>
 
           {/* Custom Public URL */}
@@ -307,14 +348,24 @@ export function BookingSettings() {
               <button
                 type="button"
                 onClick={() => {
-                  navigator.clipboard.writeText(
-                    `${window.location.origin}/public/store/${
-                      settings.public_url_slug ||
-                      localStorage.getItem("org_id") ||
-                      "ID"
-                    }`,
-                  );
-                  showNotification("Store URL copied to clipboard!", "success");
+                  if (!storeKey) return;
+                  const url = `${window.location.origin}/public/store/${storeKey}`;
+                  const unsaved =
+                    (settings.public_url_slug || "") !==
+                    (storeKey === settings.public_url_slug ? storeKey : "");
+                  navigator.clipboard
+                    .writeText(url)
+                    .then(() =>
+                      showNotification(
+                        unsaved && settings.public_url_slug
+                          ? "Copied your current link. Save to use the new address."
+                          : "Store URL copied to clipboard!",
+                        "success",
+                      ),
+                    )
+                    .catch(() =>
+                      showNotification(`Copy this link: ${url}`, "info"),
+                    );
                 }}
                 className="px-6 py-2.5 bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] text-sm font-bold rounded-xl hover:border-brand-primary/50 transition-colors shrink-0"
               >

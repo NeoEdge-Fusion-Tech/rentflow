@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 from payables.serializers import FUNDING_FIELDS, FundingFieldsMixin
 from users.mixins import TenantSerializerMixin
@@ -163,6 +165,28 @@ class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         max_digits=12, decimal_places=2, read_only=True
     )
     recorded_payments = serializers.SerializerMethodField()
+    # Corrections to a locked (paid) invoice.
+    credit_notes = serializers.SerializerMethodField()
+    credited = serializers.DecimalField(max_digits=20, decimal_places=2, read_only=True)
+    net_total = serializers.DecimalField(
+        max_digits=20, decimal_places=2, read_only=True
+    )
+    refund_due = serializers.DecimalField(
+        max_digits=20, decimal_places=2, read_only=True
+    )
+
+    def get_credit_notes(self, obj):
+        return [
+            {
+                "credit_note_id": c.credit_note_id,
+                "number": c.number,
+                "amount": str(c.amount),
+                "reason": c.reason,
+                "issue_date": c.issue_date,
+                "refunded": c.refunded,
+            }
+            for c in obj.credit_notes.all()
+        ]
 
     class Meta:
         model = Invoice
@@ -192,6 +216,10 @@ class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "total_amount",
             "amount_paid",
             "amount_left",
+            "credit_notes",
+            "credited",
+            "net_total",
+            "refund_due",
             "notes",
             "line_items",
             "organization_name",
@@ -207,6 +235,20 @@ class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "amount_paid",
             "amount_left",
         ]
+
+    def validate_invoice_number(self, value):
+        # Numbers are unique across NeoOps; say so instead of failing on save.
+        if not value:
+            return value
+        taken = Invoice.objects.filter(invoice_number=value)
+        if self.instance is not None:
+            taken = taken.exclude(pk=self.instance.pk)
+        if taken.exists():
+            raise serializers.ValidationError(
+                "That number is already used. Leave it empty to get the next "
+                "free number."
+            )
+        return value
 
     def get_organization_logo(self, obj):
         if obj.organization and obj.organization.company_logo:
@@ -311,8 +353,60 @@ class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             InvoiceLineItem.objects.create(invoice=invoice, position=idx, **item_data)
         return invoice
 
+    MONEY_FIELDS = (
+        "discount_amount",
+        "discount_percentage",
+        "tax_percentage",
+        "currency",
+    )
+
+    def _check_locked(self, instance, validated_data, line_items_data):
+        """Money on an invoice is history: once it's fully paid its amounts
+        can't change, and once anything is paid it can't go back to draft
+        or drop below what was paid (issue 70). Corrections: cancel it and
+        issue a new invoice, and record any refund."""
+        from . import ledger
+
+        paid = ledger.invoice_paid(instance)
+        if paid <= 0:
+            return
+        if validated_data.get("status") == "draft":
+            raise serializers.ValidationError(
+                {"error": "This invoice has payments, so it can't go back to draft."}
+            )
+        if instance.status != "paid":
+            return
+        changed = [
+            f
+            for f in self.MONEY_FIELDS
+            if f in validated_data and validated_data[f] != getattr(instance, f)
+        ]
+        if line_items_data is not None and not instance.booking_id:
+            old = [
+                (i.name, Decimal(i.quantity), Decimal(i.unit_price))
+                for i in instance.line_items.order_by("position")
+            ]
+            new = [
+                (
+                    d.get("name"),
+                    Decimal(str(d.get("quantity", 0))),
+                    Decimal(str(d.get("unit_price", 0))),
+                )
+                for d in line_items_data
+            ]
+            if old != new:
+                changed.append("line_items")
+        if changed:
+            raise serializers.ValidationError(
+                {
+                    "error": "This invoice is paid, so its amounts are locked. "
+                    "To correct it, cancel it and issue a new one."
+                }
+            )
+
     def update(self, instance, validated_data):
         line_items_data = validated_data.pop("line_items", None)
+        self._check_locked(instance, validated_data, line_items_data)
         if instance.booking_id:
             # A booking's invoice takes its items and prices from the booking
             # (kept in step by the booking-item signals). Price changes are
@@ -411,6 +505,20 @@ class QuotationSerializer(TenantSerializerMixin, serializers.ModelSerializer):
     )
     organization_logo = serializers.SerializerMethodField()
     currency_symbol = serializers.SerializerMethodField()
+    # Past its expiry date and not yet decided (issue 75).
+    is_expired = serializers.SerializerMethodField()
+
+    def get_is_expired(self, obj):
+        from django.utils import timezone
+
+        return (
+            bool(
+                obj.expiry_date
+                and obj.expiry_date < timezone.now()
+                and obj.status in ("draft", "sent", "expired")
+            )
+            or obj.status == "expired"
+        )
 
     class Meta:
         model = Quotation
@@ -443,6 +551,7 @@ class QuotationSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "organization_logo",
             "converted_invoice",
             "converted_at",
+            "is_expired",
         ]
         read_only_fields = [
             "subtotal",
@@ -451,6 +560,20 @@ class QuotationSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "converted_invoice",
             "converted_at",
         ]
+
+    def validate_quotation_number(self, value):
+        # Numbers are unique across NeoOps; say so instead of failing on save.
+        if not value:
+            return value
+        taken = Quotation.objects.filter(quotation_number=value)
+        if self.instance is not None:
+            taken = taken.exclude(pk=self.instance.pk)
+        if taken.exists():
+            raise serializers.ValidationError(
+                "That number is already used. Leave it empty to get the next "
+                "free number."
+            )
+        return value
 
     def get_organization_logo(self, obj):
         if obj.organization and obj.organization.company_logo:
@@ -684,6 +807,10 @@ class GeneralExpenseSerializer(
 ):
     vendor_name = serializers.CharField(source="vendor.service", read_only=True)
 
+    category_label = serializers.CharField(
+        source="get_category_display", read_only=True
+    )
+
     class Meta:
         model = GeneralExpense
         fields = [
@@ -693,6 +820,8 @@ class GeneralExpenseSerializer(
             "vendor",
             "vendor_name",
             "name",
+            "category",
+            "category_label",
             "amount",
             "description",
             "date",

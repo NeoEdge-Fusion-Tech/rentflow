@@ -26,7 +26,7 @@ export function Pricing() {
 
   useEffect(() => {
     if (!token) return;
-    AuthService.me()
+    AuthService.getMe()
       .then((res) => setCurrentUser(res.data))
       .catch(() => {});
   }, [token]);

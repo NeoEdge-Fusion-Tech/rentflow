@@ -544,7 +544,9 @@ class ValidatorAppTests(KitTestCase):
         self.assertEqual(
             user_with("v2", role_name="validator").get(url).status_code, 200
         )
-        self.assertEqual(user_with("s1", role_name="support").get(url).status_code, 200)
+        self.assertEqual(
+            user_with("s1", role_name="operations").get(url).status_code, 200
+        )
         # A plain staff member without the validator_app permission.
         self.assertEqual(user_with("x1").get(url).status_code, 403)
 

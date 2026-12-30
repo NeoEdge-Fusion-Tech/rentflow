@@ -25,13 +25,27 @@ class PayablesTestCase(TestCase):
         )
 
     def make_user(self, username, role):
-        return User.objects.create(
+        user = User.objects.create(
             username=username,
             email=f"{username}@example.com",
             first_name=username.title(),
             organization=self.org,
             role=role,
         )
+        if role != "admin":
+            # A team member who may log expenses and project costs.
+            from users.models import OrganizationMembership, Role
+
+            can = {"read": True, "write": True, "delete": False}
+            member_role, _ = Role.objects.get_or_create(
+                organization=self.org,
+                name="expenses clerk",
+                defaults={"permissions": {"expenses": can, "projects": can}},
+            )
+            OrganizationMembership.objects.create(
+                user=user, organization=self.org, role=member_role, is_active=True
+            )
+        return user
 
     def api(self, user):
         client = APIClient()
@@ -122,6 +136,23 @@ class FundingTests(PayablesTestCase):
                 "event": self.event.pk,
                 "expense_type": "vendor",
                 "vendor": self.vendor.pk,
+                "name": "x",
+                "amount": "10",
+                "funding_source": "on_credit",
+            },
+            format="json",
+        )
+        # A vendor's cost on credit is owed to the vendor (issue 49).
+        self.assertEqual(res.status_code, 201, res.data)
+        owed = Creditor.objects.get(pk=res.data["creditor"])
+        self.assertEqual((owed.kind, owed.vendor_id), ("vendor", self.vendor.pk))
+        self.assertEqual(res.data["amount_outstanding"], "10.00")
+        # An item bought on credit still needs a person named.
+        res = self.api(self.admin).post(
+            "/api/events/expenses/",
+            {
+                "event": self.event.pk,
+                "expense_type": "item",
                 "name": "x",
                 "amount": "10",
                 "funding_source": "on_credit",

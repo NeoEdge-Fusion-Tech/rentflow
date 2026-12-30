@@ -60,6 +60,17 @@ def _months(start, end):
         y, m = (y + 1, 1) if m == 12 else (y, m + 1)
 
 
+def _owed_to_others(org):
+    """Approved debts still unpaid: people who paid for the company,
+    suppliers on credit and money lent to it (Payables)."""
+    try:
+        from payables.services import creditor_balances
+
+        return sum((b["outstanding"] for b in creditor_balances(org).values()), ZERO)
+    except Exception:
+        return ZERO
+
+
 class Period:
     """A date range in the organization's time zone."""
 
@@ -110,6 +121,25 @@ def billed_invoices(org, p):
     )
 
 
+def credit_notes(org, p):
+    """Credit notes issued in a period: they take revenue back from the
+    invoices they correct, in the month they're issued."""
+    from payment.models import CreditNote
+
+    return CreditNote.objects.filter(
+        organization=org, issue_date__gte=p.start_dt, issue_date__lt=p.end_dt
+    )
+
+
+def billed_revenue(org, p):
+    """Revenue for a period: billed invoices less credit notes."""
+    invoiced = sum(
+        (i.total_amount for i in billed_invoices(org, p).only("total_amount")), ZERO
+    )
+    credited = sum(credit_notes(org, p).values_list("amount", flat=True), ZERO)
+    return invoiced - credited
+
+
 def expense_totals(org, p):
     """(project, general) expenses in a period, by the expense's own date
     (created date if none); rejected claims are left out."""
@@ -134,7 +164,7 @@ def expense_totals(org, p):
 def money_totals(org, p):
     """Revenue (invoiced), cash collected, expenses and profit for a period."""
     invoices = billed_invoices(org, p)
-    revenue = sum((i.total_amount for i in invoices.only("total_amount")), ZERO)
+    revenue = billed_revenue(org, p)
     collected = sum(
         org_payments(org)
         .filter(payment_date__gte=p.start_dt, payment_date__lt=p.end_dt)
@@ -213,6 +243,10 @@ class AnalyticsOverviewView(APIView):
             k = bucket(p.local(inv.issue_date))
             if k:
                 months[k]["revenue"] += inv.total_amount or ZERO
+        for amount, dt in credit_notes(org, p).values_list("amount", "issue_date"):
+            k = bucket(p.local(dt))
+            if k:
+                months[k]["revenue"] -= amount or ZERO
         for amount, dt in (
             org_payments(org)
             .filter(payment_date__gte=p.start_dt, payment_date__lt=p.end_dt)
@@ -358,7 +392,8 @@ class AnalyticsOverviewView(APIView):
                 {**v, "bookings": len(v["bookings"]), "revenue": _num(v["revenue"])}
                 for v in products.values()
             ),
-            key=lambda v: (v["bookings"], v["quantity"]),
+            # Ties go to the one that earned more (issue 30).
+            key=lambda v: (v["bookings"], v["quantity"], v["revenue"]),
             reverse=True,
         )
 
@@ -508,6 +543,8 @@ class AnalyticsOverviewView(APIView):
                 _num(revenue / cur["invoice_count"]) if cur["invoice_count"] else 0
             ),
             "outstanding": _num(outstanding),
+            # What the business owes others today (issue 24).
+            "owed_to_others": _num(_owed_to_others(org)),
             "overdue": _num(overdue),
             "overdue_count": overdue_count,
             "projects": len(projects),
@@ -533,7 +570,7 @@ class AnalyticsOverviewView(APIView):
                 "top_projects": projects[:10],
                 "bottom_projects": sorted(projects, key=lambda x: x["profit"])[:5],
                 "top_clients": top_clients[:10],
-                "top_products": top_products[:10],
+                "top_products": top_products[:20],
                 "top_vendors": top_vendors[:10],
                 "invoice_status": [
                     {"status": k, "count": v["count"], "amount": _num(v["amount"])}

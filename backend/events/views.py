@@ -1,10 +1,12 @@
 import datetime
+from inventory.permissions import PlanIncludes
 from django.db import models as django_models
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
+from users.permissions import HasModulePermission
 from django.http import FileResponse
 from django.utils import timezone
 from dateutil.relativedelta import relativedelta
@@ -56,7 +58,9 @@ class EventDashboardStatsAPIView(APIView):
     ?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD (both inclusive).
     """
 
-    permission_classes = [IsAuthenticated]
+    # Revenue, costs and profit: money totals.
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    required_module = "reports"
 
     def get(self, request):
         organization = _resolve_organization(request)
@@ -119,7 +123,9 @@ class EventMonthlyBreakdownAPIView(APIView):
     ?year=YYYY (defaults to the current year) — feeds the dashboard bar chart.
     """
 
-    permission_classes = [IsAuthenticated]
+    # Revenue, costs and profit: money totals.
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    required_module = "reports"
 
     def get(self, request):
         organization = _resolve_organization(request)
@@ -149,6 +155,9 @@ class EventMonthlyBreakdownAPIView(APIView):
 class EventViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = Event.objects.all()
     serializer_class = EventSerializer
+    permission_classes = [IsAuthenticated, HasModulePermission, PlanIncludes]
+    plan_feature = "has_projects"
+    required_module = "projects"
     pagination_class = StandardResultsSetPagination
     filter_backends = [
         django_filters.DjangoFilterBackend,
@@ -161,6 +170,11 @@ class EventViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         from payables.models import RepaymentAllocation
         from rest_framework.exceptions import ValidationError
 
+        from inventory.delete_rules import event_delete_problem
+
+        problem = event_delete_problem(instance)
+        if problem:
+            raise ValidationError({"error": problem})
         if RepaymentAllocation.objects.filter(event_expense__event=instance).exists():
             raise ValidationError(
                 {
@@ -199,6 +213,9 @@ class EventViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
 class ExpenseLineItemViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = ExpenseLineItem.objects.all()
     serializer_class = ExpenseLineItemSerializer
+    permission_classes = [IsAuthenticated, HasModulePermission, PlanIncludes]
+    plan_feature = "has_projects"
+    required_module = "projects"
     pagination_class = StandardResultsSetPagination
     filter_backends = [django_filters.DjangoFilterBackend]
     filterset_fields = [
@@ -273,9 +290,12 @@ class ExpenseLineItemViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 expense_type=expense.expense_type,
                 vendor=expense.vendor,
                 name=expense.name,
-                amount=expense.amount,
+                # Planned, not spent (issue 85): last time's amount to go by,
+                # no date and nothing paid or owed until it's confirmed.
+                amount=0,
+                planned_amount=expense.planned_amount or expense.amount,
                 description=expense.description,
-                date=expense.date,
+                date=None,
                 created_by=user,
             )
             created.append(new_expense)
@@ -285,12 +305,45 @@ class ExpenseLineItemViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         )
         return Response(serializer.data, status=201)
 
+    @action(detail=True, methods=["post"])
+    def confirm(self, request, pk=None):
+        """Turn a planned cost into a real one: the amount spent (last
+        time's unless given) and the date (today unless given)."""
+        from datetime import date as date_cls
+        from decimal import Decimal, InvalidOperation
+
+        expense = self.get_object()
+        if expense.planned_amount is None:
+            return Response({"error": "This cost isn't planned."}, status=400)
+        try:
+            amount = Decimal(str(request.data.get("amount") or expense.planned_amount))
+        except InvalidOperation:
+            return Response({"error": "Enter a valid amount."}, status=400)
+        if amount <= 0:
+            return Response({"error": "Enter an amount greater than zero."}, status=400)
+        try:
+            when = date_cls.fromisoformat(
+                str(request.data.get("date") or timezone.localdate())
+            )
+        except ValueError:
+            return Response({"error": "Enter a valid date."}, status=400)
+        expense.amount = amount
+        expense.date = when
+        expense.planned_amount = None
+        expense.save()
+        return Response(
+            ExpenseLineItemSerializer(expense, context={"request": request}).data
+        )
+
 
 class ChecklistTaskViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = ChecklistTask.objects.all()
     serializer_class = ChecklistTaskSerializer
+    permission_classes = [IsAuthenticated, HasModulePermission, PlanIncludes]
+    plan_feature = "has_projects"
+    required_module = "projects"
     filter_backends = [django_filters.DjangoFilterBackend]
-    filterset_fields = ["event", "checklist_type"]
+    filterset_fields = ["event", "checklist_type", "assigned_to"]
 
     def get_queryset(self):
         # Top-level tasks only; subtasks are nested under each via the serializer.
@@ -431,6 +484,8 @@ class VendorReviewViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
 
     queryset = VendorReview.objects.select_related("vendor", "event", "created_by")
     serializer_class = VendorReviewSerializer
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    required_module = "projects"
     pagination_class = StandardResultsSetPagination
     filter_backends = [
         django_filters.DjangoFilterBackend,

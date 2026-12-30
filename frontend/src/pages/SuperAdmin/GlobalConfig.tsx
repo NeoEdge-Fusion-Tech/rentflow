@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, type FormEvent } from "react";
 import { ReportService, UserService } from "../../api";
 import { useNotification } from "../../context/NotificationContext";
 import { FileBarChart2, Mail, Play, Save, Settings } from "lucide-react";
@@ -32,7 +32,7 @@ export function GlobalConfig() {
     fetchConfig();
   }, []);
 
-  const handleSave = async (e: React.FormEvent) => {
+  const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {

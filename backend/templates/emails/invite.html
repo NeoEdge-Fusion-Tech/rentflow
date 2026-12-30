@@ -1,0 +1,18 @@
+{% extends 'emails/base.html' %} {% block content %}
+<p>Hello {{ user.first_name }},</p>
+
+<p>
+  {% if who %}{{ who }} has added you{% else %}You have been added{% endif %} to
+  <strong>{{ org_name }}</strong> on NeoOps.
+</p>
+
+<div style="text-align: center; margin: 24px 0">
+  <a href="{{ link }}" class="btn">Choose your password</a>
+</div>
+
+<p>
+  Your sign-in email is <strong>{{ user.email }}</strong>. The link works for
+  <strong>3 days</strong>. If it has run out, use "Forgot password" on the
+  sign-in page.
+</p>
+{% endblock %}

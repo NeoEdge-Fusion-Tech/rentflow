@@ -71,6 +71,10 @@ def refresh_booking(booking):
         booking.save(update_fields=["amount_paid", "payment_status"])
     for invoice in booking.invoices.all():
         refresh_invoice(invoice)
+    # A reserved store booking is booked once its deposit is in.
+    from inventory.store_flow import on_payment
+
+    on_payment(booking)
 
 
 def refresh_for_payment(payment):

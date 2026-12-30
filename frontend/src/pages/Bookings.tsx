@@ -9,7 +9,7 @@ import {
 } from "../components/DateFilterBar";
 import { RevenueDisplay } from "../components/RevenueDisplay";
 import { createPortal } from "react-dom";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { useNotification } from "../context/NotificationContext";
 import {
@@ -40,8 +40,28 @@ import {
   Settings2,
   MessageSquare,
 } from "lucide-react";
-import { cn, describePeriods, hirePeriods, localToISO } from "@/src/utils";
+import {
+  apiErrorMessage,
+  cn,
+  describePeriods,
+  hirePeriods,
+  localToISO,
+  EVENT_TYPE_OPTIONS,
+  eventTypeLabel,
+} from "@/src/utils";
 import { PdfViewerModal } from "../components/PdfViewerModal";
+import {
+  CacheAge,
+  ListLoading,
+  LoadFailed,
+  readPageCache,
+  useLatestRequest,
+  writePageCache,
+} from "../components/Loading";
+import {
+  StoreRequestPanel,
+  STATUS_LABELS,
+} from "../components/StoreRequestPanel";
 import { BookingAccessoryChecks } from "../components/BookingAccessoryChecks";
 import {
   PAYMENT_METHODS,
@@ -60,24 +80,8 @@ import {
   readIssueResult,
 } from "../api";
 
-const extractErrorMessage = (e: any, defaultMsg = "An error occurred") => {
-  if (!e.response?.data) return defaultMsg;
-  const data = e.response.data;
-
-  if (typeof data === "string") return data;
-  if (data.detail) return data.detail;
-  if (data.non_field_errors?.[0]) return data.non_field_errors[0];
-
-  const keys = Object.keys(data);
-  if (keys.length > 0) {
-    const firstError = data[keys[0]];
-    const fieldName = keys[0].replace(/_/g, " ").toUpperCase();
-    if (Array.isArray(firstError)) return `${fieldName}: ${firstError[0]}`;
-    if (typeof firstError === "string") return `${fieldName}: ${firstError}`;
-  }
-
-  return defaultMsg;
-};
+const extractErrorMessage = (e: any, defaultMsg = "An error occurred") =>
+  apiErrorMessage(e, defaultMsg);
 
 export function Bookings() {
   const navigate = useNavigate();
@@ -267,6 +271,25 @@ export function Bookings() {
     data: any;
   } | null>(null);
   const [isViewingDetails, setIsViewingDetails] = useState(false);
+  // /bookings?booking=ID opens that booking (links from a client's profile).
+  const [linkParams, setLinkParams] = useSearchParams();
+  useEffect(() => {
+    const id = linkParams.get("booking");
+    if (!id) return;
+    BookingService.get(id)
+      .then((res) => {
+        setSelectedBooking(res.data);
+        setIsViewingDetails(true);
+      })
+      .catch(() =>
+        showNotification("That booking couldn't be opened.", "error"),
+      )
+      .finally(() => {
+        const next = new URLSearchParams(linkParams);
+        next.delete("booking");
+        setLinkParams(next, { replace: true });
+      });
+  }, []);
   const [activeMenuId, setActiveMenuId] = useState<number | null>(null);
   const [editFormData, setEditFormData] = useState<any>(null);
   const [availableUnitsMap, setAvailableUnitsMap] = useState<
@@ -309,6 +332,7 @@ export function Bookings() {
     contact_name: "",
     contact_phone: "",
     booking_title: "",
+    event_type: "",
     status: "request",
     amount_paid: 0,
     payment_method: "transfer",
@@ -328,7 +352,12 @@ export function Bookings() {
   ]);
 
   const [bookings, setBookings] = useState<any[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(false);
+  // The list's own loading state (saving uses isLoading).
+  const [listLoading, setListLoading] = useState(true);
+  const [listFailed, setListFailed] = useState(false);
+  const [listSavedAt, setListSavedAt] = useState<number | null>(null);
+  const newRequest = useLatestRequest();
   const isValidDate = (dateString: string) => {
     if (!dateString) return false;
     const d = new Date(dateString);
@@ -352,12 +381,16 @@ export function Bookings() {
     });
   };
 
+  // Clients, products and the user don't change with the tab: load once.
   React.useEffect(() => {
-    fetchBookings();
     fetchClients();
     fetchProducts();
-    fetchStats();
     fetchCurrentUser();
+  }, []);
+
+  React.useEffect(() => {
+    fetchBookings();
+    fetchStats();
   }, [activeTab, startDate, endDate, dateFilter]);
 
   const fetchCurrentUser = async () => {
@@ -369,8 +402,14 @@ export function Bookings() {
     }
   };
 
-  // Debounced search
+  // Debounced search. Not on first open: the effect above already loads
+  // the list (it used to load twice, issue 82).
+  const searchStarted = React.useRef(false);
   React.useEffect(() => {
+    if (!searchStarted.current) {
+      searchStarted.current = true;
+      return;
+    }
     const handler = setTimeout(() => {
       fetchBookings();
     }, 500);
@@ -537,6 +576,7 @@ export function Bookings() {
       contact_name: booking.contact_name || "",
       contact_phone: booking.contact_phone || "",
       booking_title: booking.booking_title || "",
+      event_type: booking.event_type || "",
       delivery_mode: booking.delivery_mode || "pickup",
       items: initialItems,
     });
@@ -626,6 +666,7 @@ export function Bookings() {
         contact_name: formData.contact_name,
         contact_phone: formData.contact_phone,
         booking_title: formData.booking_title,
+        event_type: formData.event_type || null,
         status: formData.status,
         // Recorded as a payment with its receipt, not typed onto the booking.
         initial_payment: Number(formData.amount_paid) || 0,
@@ -679,6 +720,7 @@ export function Bookings() {
       contact_name: "",
       contact_phone: "",
       booking_title: "",
+      event_type: "",
       status: "request",
       discount_amount: 0,
       discount_percentage: 0,
@@ -719,21 +761,46 @@ export function Bookings() {
   };
 
   const fetchBookings = async () => {
+    let params: any = { ...dateFilterParams(dateFilter) };
+    if (activeTab === "missed") {
+      params.status = "expired";
+    } else if (activeTab === "overdue") {
+      params.overdue = true;
+    } else if (activeTab !== "All") params.status = activeTab;
+    if (searchQuery) params.search = searchQuery;
+    if (startDate) params.pickup_after = startDate;
+    if (endDate) params.pickup_before = endDate;
+    const cacheName = `bookings:${JSON.stringify(params)}`;
+    // Coming back: show the last list at once, then update it.
+    const cached = readPageCache<any[]>(cacheName);
+    if (cached) {
+      setBookings(cached.data);
+      setListSavedAt(cached.savedAt);
+    } else {
+      setListSavedAt(null);
+    }
+    // Only the newest request may fill the list: an older, slower reply
+    // for another tab is dropped (issue 56).
+    const controller = newRequest();
+    setListLoading(true);
+    setListFailed(false);
     try {
-      setIsLoading(true);
-      let params: any = { ...dateFilterParams(dateFilter) };
-      if (activeTab !== "All") params.status = activeTab;
-      if (searchQuery) params.search = searchQuery;
-      if (startDate) params.pickup_after = startDate;
-      if (endDate) params.pickup_before = endDate;
-
-      const response = await BookingService.getAll(params);
-      setBookings(response.data.results || response.data);
+      const response = await BookingService.getAll(params, controller.signal);
+      if (controller.signal.aborted) return;
+      const rows = response.data.results || response.data;
+      setBookings(rows);
+      writePageCache(cacheName, rows);
+      setListSavedAt(null);
       setCurrentPage(1);
-    } catch (error) {
+    } catch (error: any) {
+      if (controller.signal.aborted || error?.code === "ERR_CANCELED") return;
       console.error("Error fetching bookings:", error);
+      setListFailed(true);
     } finally {
-      setIsLoading(false);
+      if (!controller.signal.aborted) {
+        setListLoading(false);
+        setIsLoading(false);
+      }
     }
   };
 
@@ -844,28 +911,57 @@ export function Bookings() {
     setEditFormData({ ...editFormData, items: newItems });
   };
 
-  const calculateEditTotal = () => {
-    if (!editFormData?.items) return 0;
-    const itemsTotal = editFormData.items.reduce((acc: number, item: any) => {
-      // Saved lines keep their pricing unit ("" = an old flat-priced line);
-      // new lines use the product's, as the server does.
-      const product = products.find(
-        (p) => String(p.product_id) === String(item.product_id || item.product),
+  // Linked lines (a lens that goes with a camera) aren't edited here, but
+  // they are charged: they follow their main line's quantity and the dates,
+  // as the server does (issue 20).
+  const accessoryTotal = () => {
+    const lines = (selectedBooking?.items || []).filter(
+      (i: any) => i.parent_item,
+    );
+    return lines.reduce((acc: number, line: any) => {
+      const parentNow = editFormData?.items?.find(
+        (i: any) => i.booking_item_id === line.parent_item,
       );
-      const priceUnit =
-        item.price_unit !== undefined && item.booking_item_id
-          ? item.price_unit
-          : firstUnitOf(product)?.unit || "";
+      if (!parentNow) return acc; // main line removed: it goes too
+      const parentBefore = (selectedBooking?.items || []).find(
+        (i: any) => i.booking_item_id === line.parent_item,
+      );
+      const perMain =
+        (line.quantity_booked || 0) / (parentBefore?.quantity_booked || 1);
+      const qty = perMain * (parentNow.quantity_booked || 0);
       const periods = hirePeriods(
-        priceUnit,
+        line.price_unit || "",
         editFormData.pickup_date,
         editFormData.return_date,
       );
-      return (
-        acc +
-        (parseFloat(item.unit_price) || 0) * item.quantity_booked * periods
-      );
+      return acc + (parseFloat(line.unit_price) || 0) * qty * periods;
     }, 0);
+  };
+
+  const calculateEditTotal = () => {
+    if (!editFormData?.items) return 0;
+    const itemsTotal =
+      editFormData.items.reduce((acc: number, item: any) => {
+        // Saved lines keep their pricing unit ("" = an old flat-priced line);
+        // new lines use the product's, as the server does.
+        const product = products.find(
+          (p) =>
+            String(p.product_id) === String(item.product_id || item.product),
+        );
+        const priceUnit =
+          item.price_unit !== undefined && item.booking_item_id
+            ? item.price_unit
+            : firstUnitOf(product)?.unit || "";
+        const periods = hirePeriods(
+          priceUnit,
+          editFormData.pickup_date,
+          editFormData.return_date,
+        );
+        return (
+          acc +
+          (parseFloat(item.unit_price) || 0) * item.quantity_booked * periods
+        );
+      }, 0) + accessoryTotal();
     const discPercentage = selectedBooking?.discount_percentage || 0;
     const discAmount = parseFloat(selectedBooking?.discount_amount || 0);
 
@@ -931,10 +1027,22 @@ export function Bookings() {
   };
 
   const handleDelete = async (id: number) => {
+    const b =
+      bookings.find((x: any) => x.booking_id === id) ||
+      (selectedBooking?.booking_id === id ? selectedBooking : null);
+    const label = `#${id}${b?.client_name ? ` for ${b.client_name}` : ""}`;
+    const invoices = (b?.invoices_summary || [])
+      .map((i: any) => i.invoice_number)
+      .filter(Boolean);
     showConfirm({
-      title: "Delete Booking",
-      message:
-        "Are you sure you want to delete this booking? This action is permanent.",
+      title: `Delete booking ${label}?`,
+      message: `Booking ${label} will be deleted for good.${
+        invoices.length
+          ? ` It has ${invoices.join(", ")}: check ${
+              invoices.length === 1 ? "it" : "them"
+            } after.`
+          : ""
+      } This can't be undone.`,
       type: "danger",
       confirmText: "Delete",
       onConfirm: async () => {
@@ -1118,7 +1226,14 @@ export function Bookings() {
                 )[s.color] || "text-[var(--text-link)]"
               }`}
             >
-              {s.value ?? 0}
+              {stats ? (
+                s.value ?? 0
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-6 w-10 rounded bg-[var(--bg-app)] animate-pulse motion-reduce:animate-none"
+                />
+              )}
             </p>
           </div>
         ))}
@@ -1129,11 +1244,15 @@ export function Bookings() {
         {[
           "All",
           "request",
-          "booked",
+          "accepted",
+          "reserved",
           "confirmed",
           "picked_up",
+          "overdue",
           "returned",
           "returned_incomplete",
+          "missed",
+          "declined",
           "cancelled",
         ].map((tab) => (
           <button
@@ -1146,9 +1265,13 @@ export function Bookings() {
                 : "text-[var(--text-muted)] hover:text-[var(--text-main)]",
             )}
           >
-            {tab === "returned_incomplete"
-              ? "Return incomplete"
-              : tab.replace("_", " ")}
+            {tab === "All"
+              ? "All"
+              : tab === "missed"
+                ? "Missed"
+                : tab === "overdue"
+                  ? "Overdue"
+                  : STATUS_LABELS[tab] || tab}
             {activeTab === tab && (
               <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-[var(--text-link)] rounded-full" />
             )}
@@ -1219,10 +1342,13 @@ export function Bookings() {
 
       {/* Booking Cards */}
       <div className="grid grid-cols-1 gap-4">
-        {isLoading ? (
-          <div className="bg-[var(--bg-surface)] p-12 text-center text-[var(--text-muted)] rounded-2xl border border-[var(--border-soft)]">
-            Loading bookings...
-          </div>
+        {(listLoading || listSavedAt) && listSavedAt && (
+          <CacheAge savedAt={listSavedAt} refreshing={listLoading} />
+        )}
+        {listFailed && !listSavedAt ? (
+          <LoadFailed what="bookings" onRetry={fetchBookings} />
+        ) : listLoading && !listSavedAt ? (
+          <ListLoading what="bookings" onRetry={fetchBookings} />
         ) : bookings.length === 0 ? (
           <div className="bg-[var(--bg-surface)] p-12 text-center text-[var(--text-muted)] rounded-2xl border border-[var(--border-soft)]">
             No bookings found.
@@ -1249,7 +1375,8 @@ export function Bookings() {
                         <span
                           className={cn(
                             "px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider shadow-sm border",
-                            booking.status === "booked"
+                            booking.status === "reserved" ||
+                              booking.status === "accepted"
                               ? "bg-violet-50 text-violet-700 border-violet-100"
                               : booking.status === "confirmed"
                                 ? "bg-blue-50 text-blue-700 border-blue-100"
@@ -1264,17 +1391,24 @@ export function Bookings() {
                                         : "bg-[var(--bg-app)] text-[var(--text-muted)] border-[var(--border-soft)]",
                           )}
                         >
-                          {booking.status === "request"
-                            ? "Request"
-                            : booking.status
-                                .split("_")
-                                .map(
-                                  (word: string) =>
-                                    word.charAt(0).toUpperCase() +
-                                    word.slice(1),
-                                )
-                                .join(" ")}
+                          {STATUS_LABELS[booking.status] || booking.status}
                         </span>
+                        {booking.source === "store" && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border bg-sky-50 text-sky-700 border-sky-100">
+                            Store
+                          </span>
+                        )}
+                        {booking.days_late > 0 && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border bg-rose-50 text-rose-700 border-rose-200">
+                            {booking.days_late} day
+                            {booking.days_late === 1 ? "" : "s"} late
+                          </span>
+                        )}
+                        {booking.flow?.deposit_overdue && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border bg-rose-50 text-rose-700 border-rose-200">
+                            Deposit overdue
+                          </span>
+                        )}
                         {/* Out with the client and only part came back. */}
                         {booking.status === "picked_up" &&
                           booking.handover?.back > 0 &&
@@ -1610,6 +1744,30 @@ export function Bookings() {
                           }
                           className="w-full h-12 px-4 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-2xl outline-none focus:ring-4 focus:ring-brand-primary/5 focus:border-brand-primary text-sm font-medium text-[var(--text-main)] transition-all"
                         />
+                      </div>
+
+                      {/* Same list as the store form, so Analytics can sort
+                          bookings you enter yourself (issue 28). */}
+                      <div className="col-span-full">
+                        <label className="block text-xs font-bold text-[var(--text-muted)] uppercase mb-2 ml-1">
+                          What is it for? (optional)
+                        </label>
+                        <select
+                          value={formData.event_type}
+                          onChange={(e) =>
+                            setFormData({
+                              ...formData,
+                              event_type: e.target.value,
+                            })
+                          }
+                          className="w-full h-12 px-4 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-2xl outline-none focus:border-brand-primary text-sm font-medium text-[var(--text-main)]"
+                        >
+                          {EVENT_TYPE_OPTIONS.map(([v, label]) => (
+                            <option key={v} value={v}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
                       </div>
 
                       <div className="col-span-full">
@@ -2093,7 +2251,8 @@ export function Bookings() {
                             <div className="relative pt-2">
                               <Search className="absolute left-4 top-6 w-4 h-4 text-[var(--text-muted)]" />
                               <textarea
-                                placeholder="Full Address or Event Location"
+                                required
+                                placeholder="Delivery address (needed for delivery)"
                                 value={formData.event_location}
                                 onChange={(e) =>
                                   setFormData({
@@ -2322,12 +2481,6 @@ export function Bookings() {
                               Request
                             </option>
                             <option
-                              value="booked"
-                              className="bg-[var(--bg-surface)] text-[var(--text-main)]"
-                            >
-                              Booked (paid online)
-                            </option>
-                            <option
                               value="confirmed"
                               className="bg-[var(--bg-surface)] text-[var(--text-main)]"
                             >
@@ -2546,21 +2699,32 @@ export function Bookings() {
                     Client Details
                   </h3>
                   <div className="space-y-1">
+                    {/* client is an id here: the name and contact come
+                        with the booking (issue 54). */}
                     <p className="font-black text-lg text-black">
-                      {selectedBooking.client?.business_name ||
-                        selectedBooking.client?.contact_name ||
-                        "Walk-in Client"}
+                      {selectedBooking.client_name &&
+                      selectedBooking.client_name !== "Unknown Client"
+                        ? selectedBooking.client_name
+                        : selectedBooking.contact_name || "Walk-in Client"}
                     </p>
-                    {selectedBooking.client?.email && (
+                    {(selectedBooking.contact_phone ||
+                      selectedBooking.client_phone) && (
                       <p className="text-gray-600 text-sm font-medium">
-                        {selectedBooking.client.email}
+                        {selectedBooking.contact_phone ||
+                          selectedBooking.client_phone}
                       </p>
                     )}
-                    {selectedBooking.client?.phone && (
+                    {selectedBooking.client_email && (
                       <p className="text-gray-600 text-sm font-medium">
-                        {selectedBooking.client.phone}
+                        {selectedBooking.client_email}
                       </p>
                     )}
+                    {selectedBooking.delivery_mode === "delivery" &&
+                      selectedBooking.event_location && (
+                        <p className="text-gray-600 text-sm font-medium">
+                          Deliver to: {selectedBooking.event_location}
+                        </p>
+                      )}
                   </div>
                 </div>
 
@@ -2608,14 +2772,19 @@ export function Bookings() {
                                       key={u.product_unit_id || u.product_unit}
                                       className="text-[11px] font-bold font-mono tracking-tight bg-gray-100 px-2.5 py-1 rounded-md text-gray-700 border border-gray-200"
                                     >
-                                      {u.serial_number || u.name || "Bulk Unit"}
+                                      {u.serial_number ||
+                                        u.unit_name ||
+                                        "Bulk Unit"}
+                                      {u.unit_type === "bulk" &&
+                                        u.quantity > 0 &&
+                                        ` × ${u.quantity}`}
                                     </span>
                                   ))}
                                 </div>
                               )}
                             </td>
                             <td className="py-5 text-center font-black text-lg text-black">
-                              {item.quantity}
+                              {item.quantity_booked ?? item.quantity}
                             </td>
                           </tr>
                         ))}
@@ -2658,7 +2827,7 @@ export function Bookings() {
 
             <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden">
               {/* Left Column: Details & Logistics (42%) */}
-              <div className="lg:col-span-5 p-8 space-y-8 border-r border-[var(--border-soft)] overflow-y-auto custom-scrollbar max-h-[70vh]">
+              <div className="lg:col-span-5 p-5 sm:p-8 space-y-8 lg:border-r border-b lg:border-b-0 border-[var(--border-soft)] lg:overflow-y-auto custom-scrollbar lg:max-h-[70vh]">
                 {(selectedBooking.note_for_org ||
                   selectedBooking.setup_date ||
                   selectedBooking.set_down_date ||
@@ -2766,6 +2935,33 @@ export function Bookings() {
                         </p>
                       )}
                     </div>
+                    <div className="col-span-full">
+                      <label className="block text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
+                        What is it for?
+                      </label>
+                      {isManagingBooking ? (
+                        <select
+                          value={editFormData?.event_type || ""}
+                          onChange={(e) =>
+                            setEditFormData({
+                              ...editFormData,
+                              event_type: e.target.value,
+                            })
+                          }
+                          className="w-full bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl px-4 py-2 text-sm font-bold text-[var(--text-main)] outline-none focus:border-brand-primary"
+                        >
+                          {EVENT_TYPE_OPTIONS.map(([v, label]) => (
+                            <option key={v} value={v}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <p className="text-sm font-bold text-[var(--text-main)]">
+                          {eventTypeLabel(selectedBooking.event_type)}
+                        </p>
+                      )}
+                    </div>
                     <div>
                       <label className="block text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
                         Company / Name
@@ -2779,7 +2975,9 @@ export function Bookings() {
                         <span
                           className={cn(
                             "px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border",
-                            selectedBooking.status === "booked"
+                            ["accepted", "reserved"].includes(
+                              selectedBooking.status,
+                            )
                               ? "bg-violet-500/10 text-violet-500 border-violet-500/20"
                               : selectedBooking.status === "confirmed"
                                 ? "bg-blue-500/10 text-blue-500 border-blue-500/20"
@@ -2795,10 +2993,8 @@ export function Bookings() {
                                         : "bg-[var(--bg-app)] text-[var(--text-muted)] border-[var(--border-soft)]",
                           )}
                         >
-                          {selectedBooking.status === "returned_incomplete"
-                            ? "Return incomplete"
-                            : selectedBooking.status?.replace("_", " ") ||
-                              "Request"}
+                          {STATUS_LABELS[selectedBooking.status] ||
+                            selectedBooking.status}
                         </span>
                         {/* Payment Status Badge */}
                         <span
@@ -2825,6 +3021,19 @@ export function Bookings() {
                     </div>
                   </div>
                 </section>
+
+                {selectedBooking.source === "store" && (
+                  <StoreRequestPanel
+                    booking={selectedBooking}
+                    currencySymbol={currencySymbol}
+                    onChanged={(b) => {
+                      setSelectedBooking(b);
+                      fetchBookings();
+                      fetchStats();
+                    }}
+                    notify={showNotification}
+                  />
+                )}
 
                 <section className="space-y-6">
                   <div className="flex items-center gap-3">
@@ -3032,10 +3241,12 @@ export function Bookings() {
                         >
                           <div>
                             <label className="block text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
-                              Event Location
+                              Delivery address
                             </label>
                             {isManagingBooking ? (
                               <textarea
+                                required
+                                placeholder="Where should it be delivered?"
                                 value={editFormData?.event_location || ""}
                                 onChange={(e) =>
                                   setEditFormData({
@@ -3118,8 +3329,8 @@ export function Bookings() {
               </div>
 
               {/* Right Column: Items & Actions (58%) */}
-              <div className="lg:col-span-7 bg-[var(--bg-app)]/50 p-8 flex flex-col h-[70vh]">
-                <div className="flex-1 overflow-y-auto custom-scrollbar pr-2 mb-6 space-y-6">
+              <div className="lg:col-span-7 bg-[var(--bg-app)]/50 p-5 sm:p-8 flex flex-col lg:h-[70vh]">
+                <div className="flex-1 lg:overflow-y-auto custom-scrollbar lg:pr-2 mb-6 space-y-6">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div className="flex bg-[var(--bg-app)] p-1 rounded-xl border border-[var(--border-soft)] w-fit">
                       <button
@@ -4167,12 +4378,6 @@ export function Bookings() {
                                   Request
                                 </option>
                                 <option
-                                  value="booked"
-                                  className="bg-[var(--bg-surface)] text-[var(--text-main)]"
-                                >
-                                  Booked (paid online)
-                                </option>
-                                <option
                                   value="confirmed"
                                   className="bg-[var(--bg-surface)]"
                                 >
@@ -4607,7 +4812,7 @@ export function Bookings() {
               )} */}
 
               {/* Only a booking still waiting to be confirmed can be. */}
-              {["request", "booked"].includes(lastCreatedBooking.status) && (
+              {["request", "reserved"].includes(lastCreatedBooking.status) && (
                 <button
                   onClick={() =>
                     handleUpdateStatus(

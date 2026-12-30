@@ -20,6 +20,8 @@ export function apiError(err: any, fallback = "Something went wrong") {
 export interface FundingValue {
   funding_source: FundingSource;
   creditor: number | null;
+  /** When the company means to pay them back (optional). */
+  pay_by?: string | null;
 }
 
 interface Props {
@@ -27,6 +29,9 @@ interface Props {
   onChange: (next: FundingValue) => void;
   /** Repaid in part: who is owed can no longer change. */
   locked?: boolean;
+  /** Set on a vendor's cost: bought on credit, the vendor is owed unless
+   *  someone else is named (issue 49). */
+  vendorName?: string | null;
 }
 
 const OPTIONS: {
@@ -60,7 +65,7 @@ const OPTIONS: {
  * credit. Either way an outside person is owed; they become creditors on the
  * fly; a new outside person can be added inline.
  */
-export function FundingPicker({ value, onChange, locked }: Props) {
+export function FundingPicker({ value, onChange, locked, vendorName }: Props) {
   const [creditors, setCreditors] = useState<Creditor[]>([]);
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState("");
@@ -104,7 +109,8 @@ export function FundingPicker({ value, onChange, locked }: Props) {
     ? `c:${value.creditor}`
     : "";
   // Nobody added yet: go straight to typing a name.
-  const showAdd = adding || (!locked && others.length === 0);
+  const vendorOwed = value.funding_source === "on_credit" && vendorName != null;
+  const showAdd = adding || (!locked && others.length === 0 && !vendorOwed);
 
   const pickPerson = async (key: string) => {
     if (key === "add") {
@@ -169,6 +175,21 @@ export function FundingPicker({ value, onChange, locked }: Props) {
           " Part of this has been repaid, so who is owed can't change."}
       </p>
 
+      {value.funding_source === "on_credit" && vendorName != null && (
+        <p className="text-xs font-bold text-[var(--text-main)] p-2 rounded-lg bg-[var(--bg-app)] border border-[var(--border-soft)]">
+          {selected
+            ? `${others.find((c) => `c:${c.creditor_id}` === selected)
+                ?.display_name} is owed, not ${
+                vendorName || "the vendor"
+              }. Pick "${
+                vendorName || "The vendor"
+              }" below to owe the vendor instead.`
+            : `${
+                vendorName || "The vendor"
+              } will be owed. Only choose a name below if someone else is owed instead.`}
+        </p>
+      )}
+
       {value.funding_source !== "company" && (
         <div className="space-y-2">
           {!showAdd && (
@@ -179,7 +200,11 @@ export function FundingPicker({ value, onChange, locked }: Props) {
                 onChange={(e) => pickPerson(e.target.value)}
                 className={cn(field, "cursor-pointer flex-1")}
               >
-                <option value="">Choose someone added before</option>
+                <option value="">
+                  {vendorOwed
+                    ? vendorName || "The vendor"
+                    : "Choose someone added before"}
+                </option>
                 {others.map((c) => (
                   <option key={c.creditor_id} value={`c:${c.creditor_id}`}>
                     {c.display_name}
@@ -249,6 +274,22 @@ export function FundingPicker({ value, onChange, locked }: Props) {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {value.funding_source !== "company" && value.pay_by !== undefined && (
+        <div className="space-y-1">
+          <label className="text-xs font-bold text-[var(--text-muted)]">
+            Pay back by (optional)
+          </label>
+          <input
+            type="date"
+            value={value.pay_by || ""}
+            onChange={(e) =>
+              onChange({ ...value, pay_by: e.target.value || null })
+            }
+            className={field}
+          />
         </div>
       )}
 

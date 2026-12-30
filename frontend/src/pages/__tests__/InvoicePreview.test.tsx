@@ -5,10 +5,16 @@ import { InvoicePreview } from "../InvoicePreview";
 import { InvoiceService, OrganizationService } from "@/src/api";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+// happy-dom has no object URLs.
+window.URL.createObjectURL = vi.fn(() => "about:blank#pdf");
+window.URL.revokeObjectURL = vi.fn();
+
 // Mock dependencies
 vi.mock("@/src/api", () => ({
   InvoiceService: {
     get: vi.fn(),
+    // The preview loads the PDF too.
+    download: vi.fn().mockResolvedValue({ data: new Blob(["%PDF"]) }),
   },
   OrganizationService: {
     get: vi.fn(),
@@ -77,11 +83,11 @@ describe("InvoicePreview", () => {
     expect(screen.getByText(/Loading/i)).toBeInTheDocument();
   });
 
-  it("renders invoice and org details successfully", async () => {
+  it("shows the invoice PDF once it loads", async () => {
     (InvoiceService.get as any).mockResolvedValue({ data: mockInvoice });
     (OrganizationService.get as any).mockResolvedValue({ data: mockOrg });
 
-    render(
+    const { container } = render(
       <MemoryRouter initialEntries={["/invoices/1/preview"]}>
         <Routes>
           <Route path="/invoices/:id/preview" element={<InvoicePreview />} />
@@ -89,13 +95,13 @@ describe("InvoicePreview", () => {
       </MemoryRouter>,
     );
 
+    // The preview is the server's PDF, the same file the client gets.
     await waitFor(() => {
-      expect(screen.getByText("INV-001")).toBeInTheDocument();
+      expect(container.querySelector("iframe")?.getAttribute("src")).toBe(
+        "about:blank#pdf",
+      );
     });
-
-    expect(screen.getByText("John Doe")).toBeInTheDocument();
-    expect(screen.getByText("Test Company")).toBeInTheDocument();
-    expect(screen.getAllByText(/Test Item/i).length).toBeGreaterThan(0);
+    expect(InvoiceService.download).toHaveBeenCalledWith("1");
   });
 
   it("renders not found when invoice load fails", async () => {

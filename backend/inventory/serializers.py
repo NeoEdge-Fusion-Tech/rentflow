@@ -1,3 +1,4 @@
+from django.utils import timezone
 from decimal import Decimal
 from rest_framework import serializers
 from .models import (
@@ -39,9 +40,16 @@ class OrganizationBookingSettingsSerializer(serializers.ModelSerializer):
             "is_accepting_requests",
             "online_payments_enabled",
             "deposit_percent",
+            "free_cancel_days",
+            "late_fee_per_day",
             "public_url_slug",
             "storefront_name",
         ]
+        extra_kwargs = {
+            "deposit_percent": {"min_value": 0, "max_value": 100},
+            "free_cancel_days": {"min_value": 0, "max_value": 60},
+            "late_fee_per_day": {"min_value": 0},
+        }
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -50,6 +58,8 @@ class OrganizationBookingSettingsSerializer(serializers.ModelSerializer):
             data["available_days"] = normalize_days(data.get("available_days"))
         except ValueError:
             data["available_days"] = []
+        # The store link works with the id when there's no custom address.
+        data["organization_id"] = instance.organization_id
         return data
 
     def validate_available_days(self, value):
@@ -59,8 +69,8 @@ class OrganizationBookingSettingsSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(str(e))
 
     def validate_deposit_percent(self, value):
-        if not 1 <= value <= 100:
-            raise serializers.ValidationError("Deposit must be between 1% and 100%.")
+        if not 0 <= value <= 100:
+            raise serializers.ValidationError("Deposit must be between 0% and 100%.")
         return value
 
     def validate_public_url_slug(self, value):
@@ -212,6 +222,11 @@ class ProductUnitSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "quantity_rented",
             "quantity_good",
         ]
+        # No negative prices (issue 43).
+        extra_kwargs = {
+            "unit_cost_price": {"min_value": 0},
+            "rental_price": {"min_value": 0},
+        }
         # quantity_damaged is writable — user can mark how many are damaged
 
     def to_representation(self, instance):
@@ -288,6 +303,30 @@ class ProductUnitSerializer(TenantSerializerMixin, serializers.ModelSerializer):
                         f"“{clash.product.name}”. Use a different one."
                     }
                 )
+        # You can't own fewer than you have out with clients (issue 39).
+        unit_id = data.get("product_unit_id") or getattr(
+            self.instance, "product_unit_id", None
+        )
+        if unit_id and "quantity" in data:
+            from django.db.models import F, Sum
+
+            out = (
+                BookingItemUnit.objects.filter(product_unit_id=unit_id).aggregate(
+                    n=Sum(
+                        F("quantity_picked_up")
+                        - F("quantity_returned_good")
+                        - F("quantity_returned_damaged")
+                    )
+                )["n"]
+                or 0
+            )
+            if data["quantity"] < out:
+                raise serializers.ValidationError(
+                    {
+                        "quantity": f"{out} of these are out with clients right "
+                        f"now, so the quantity can't be less than {out}."
+                    }
+                )
         return data
 
 
@@ -355,6 +394,7 @@ class ProductSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "name",
             "slug",
             "description",
+            "replacement_price",
             "image",
             "total_quantity",
             "total_quantity_good_condition",
@@ -371,6 +411,7 @@ class ProductSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+        extra_kwargs = {"replacement_price": {"min_value": 0}}
         read_only_fields = [
             "total_quantity_good_condition",
             "total_quantity_good_condition_available",
@@ -620,6 +661,7 @@ class BookingItemUnitSerializer(TenantSerializerMixin, serializers.ModelSerializ
             "quantity_picked_up",
             "quantity_returned_good",
             "quantity_returned_damaged",
+            "quantity_lost",
             "quantity_returned",
             "pickup_date",
             "return_date",
@@ -689,10 +731,12 @@ class BookingItemSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "total_returned",
         ]
         read_only_fields = ["total_price", "price_unit", "periods"]
+        extra_kwargs = {"unit_price": {"min_value": 0}}
 
     def validate(self, data):
-        # Default unit_price from product if not provided
-        if not data.get("unit_price") and data.get("product"):
+        # Default unit_price from product if not provided. A price of 0 is a
+        # real price (a free item), so only a missing one is filled in.
+        if data.get("unit_price") is None and data.get("product"):
             first_unit = data["product"].units.first()
             data["unit_price"] = first_unit.rental_price if first_unit else 0
 
@@ -705,7 +749,7 @@ class BookingItemSerializer(TenantSerializerMixin, serializers.ModelSerializer):
                 "quantity_booked", getattr(self.instance, "quantity_booked", 0)
             )
             _price_line(data, *hire_window(booking), keep)
-        elif data.get("unit_price") and data.get("quantity_booked"):
+        elif data.get("unit_price") is not None and data.get("quantity_booked"):
             data["total_price"] = data["unit_price"] * data["quantity_booked"]
 
         return data
@@ -738,12 +782,18 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
     # Pieces booked / out / back, so a short return (188 of 200) shows on
     # the booking, not only in the validator.
     handover = serializers.SerializerMethodField()
+    # Store requests: what the owner needs to decide (inventory/store_flow.py).
+    flow = serializers.SerializerMethodField()
+    # Out with the client after the return date (issue 55).
+    days_late = serializers.SerializerMethodField()
     # The organization's currency, for lists that span organizations.
     currency_symbol = serializers.CharField(
         source="organization.currency.symbol", read_only=True, default=None
     )
     items = BookingItemSerializer(many=True, required=False)
     client_name = serializers.SerializerMethodField()
+    client_phone = serializers.ReadOnlyField(source="client.phone_number")
+    client_email = serializers.ReadOnlyField(source="client.email")
     created_by_name = serializers.SerializerMethodField()
     updated_by_name = serializers.SerializerMethodField()
     has_invoice = serializers.SerializerMethodField()
@@ -757,9 +807,8 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         return None
 
     def get_invoices_summary(self, obj):
-        from payment.models import Invoice
-
-        invoices = Invoice.objects.filter(booking=obj)
+        # Uses the list's prefetched invoices (one query for every booking).
+        invoices = sorted(obj.invoices.all(), key=lambda i: i.invoice_id)
         return [
             {
                 "invoice_id": inv.invoice_id,
@@ -772,9 +821,11 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         ]
 
     def get_receipts_summary(self, obj):
-        from payment.models import Receipt
-
-        receipts = Receipt.objects.filter(payment__booking=obj)
+        receipts = []
+        for payment in obj.payments.all():
+            receipt = getattr(payment, "receipt", None)
+            if receipt is not None:
+                receipts.append(receipt)
         return [
             {
                 "receipt_id": r.receipt_id,
@@ -782,13 +833,50 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
                 "amount": r.amount,
                 "date": r.issue_date,
             }
-            for r in receipts
+            for r in sorted(receipts, key=lambda r: r.receipt_id)
         ]
 
     def get_has_invoice(self, obj):
-        from payment.models import Invoice
+        return len(obj.invoices.all()) > 0
 
-        return Invoice.objects.filter(booking=obj).exists()
+    def get_days_late(self, obj):
+        if obj.status != "picked_up" or not obj.return_date:
+            return 0
+        late = timezone.now() - obj.return_date
+        if late.total_seconds() <= 0:
+            return 0
+        # Any part of a day late counts as a day.
+        return late.days + (1 if late.seconds else 0)
+
+    def get_flow(self, obj):
+        if obj.source != "store":
+            return None
+        from . import store_flow
+
+        data = {
+            "customer_has_email": bool(obj.client_id and obj.client.email),
+            "deposit_overdue": store_flow.deposit_overdue(obj),
+            "missed": obj.status == "expired",
+            "late_reply_possible": obj.status == "expired"
+            and not store_flow.hire_has_started(obj),
+            "agreement_enabled": store_flow.agreement_enabled(),
+            "decline_reasons": store_flow.DECLINE_REASONS,
+        }
+        # The clash checks cost queries: only when one booking is opened
+        # (or just changed), never for each row of the list.
+        view = self.context.get("view")
+        if getattr(view, "action", "") == "list":
+            return data
+        if obj.status in ("request", "expired"):
+            data["clashes"] = store_flow.clashes(obj)
+            data["other_requests"] = store_flow.other_requests_for_same_items(obj)
+        if obj.status == "reserved":
+            from payment.models import Payment
+
+            data["unfinished_payment"] = Payment.objects.filter(
+                booking=obj, status="pending"
+            ).exists()
+        return data
 
     def get_handover(self, obj):
         items = list(obj.items.all())
@@ -804,9 +892,16 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         }
 
     def get_client_name(self, obj):
-        if obj.client:
-            return f"{obj.client.business_name}"
-        return "Unknown Client"
+        c = obj.client
+        if not c:
+            return "Unknown Client"
+        return (
+            c.business_name
+            or f"{c.first_name or ''} {c.last_name or ''}".strip()
+            or c.contact_name
+            or obj.contact_name
+            or "Unknown Client"
+        )
 
     def get_created_by_name(self, obj):
         if obj.created_by:
@@ -830,6 +925,8 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "booking_id",
             "client",
             "client_name",
+            "client_phone",
+            "client_email",
             "booking_date",
             "pickup_date",
             "return_date",
@@ -866,8 +963,43 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "country",
             "created_at",
             "updated_at",
+            "flow",
+            "days_late",
+            "source",
+            "waiting_on",
+            "respond_by",
+            "expired_from",
+            "accepted_at",
+            "agreed_at",
+            "owner_note",
+            "decline_reason",
+            "deposit_due",
+            "deposit_due_by",
+            "cancelled_by",
+            "cancel_reason",
+            "cancelled_at",
+            "refund_state",
+            "refund_due",
+            "settle_by",
+            "cancellation_costs",
         ]
         read_only_fields = [
+            "source",
+            "waiting_on",
+            "respond_by",
+            "expired_from",
+            "accepted_at",
+            "agreed_at",
+            "decline_reason",
+            "deposit_due",
+            "deposit_due_by",
+            "cancelled_by",
+            "cancel_reason",
+            "cancelled_at",
+            "refund_state",
+            "refund_due",
+            "settle_by",
+            "cancellation_costs",
             "total_amount",
             "amount_paid",
             "payment_status",
@@ -883,6 +1015,16 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         ]
 
     def validate(self, data):
+        # A delivery needs somewhere to deliver to (issue 84).
+        inst = self.instance
+        mode = data.get("delivery_mode", getattr(inst, "delivery_mode", "pickup"))
+        where = data.get(
+            "event_location", getattr(inst, "event_location", None)
+        ) or getattr(inst, "address", None)
+        if mode == "delivery" and not (where or "").strip():
+            raise serializers.ValidationError(
+                {"event_location": "Add the delivery address."}
+            )
         # Validate existence of items
         if not self.instance and not data.get("items"):
             raise serializers.ValidationError(

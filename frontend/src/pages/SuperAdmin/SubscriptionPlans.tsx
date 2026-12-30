@@ -21,6 +21,8 @@ export function SubscriptionPlans() {
     max_inventory_booking_per_month: 10,
     has_booking: true,
     has_invoice: true,
+    has_projects: true,
+    has_expenses: true,
     is_free: false,
     is_active: true,
   });
@@ -51,6 +53,8 @@ export function SubscriptionPlans() {
       max_inventory_booking_per_month: 10,
       has_booking: true,
       has_invoice: true,
+      has_projects: true,
+      has_expenses: true,
       is_free: false,
       is_active: true,
     });
@@ -68,6 +72,8 @@ export function SubscriptionPlans() {
       max_inventory_booking_per_month: plan.max_inventory_booking_per_month,
       has_booking: plan.has_booking,
       has_invoice: plan.has_invoice,
+      has_projects: plan.has_projects !== false,
+      has_expenses: plan.has_expenses !== false,
       is_free: plan.is_free,
       is_active: plan.is_active,
     });
@@ -442,6 +448,35 @@ export function SubscriptionPlans() {
                   </select>
                   <p className="text-xs text-[var(--text-muted)] mt-1">
                     Inventory inherently includes Invoicing capabilities.
+                  </p>
+                  <div className="flex flex-wrap gap-4 mt-3">
+                    {(
+                      [
+                        ["has_projects", "Projects (events, costs, tasks)"],
+                        ["has_expenses", "General expenses"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <label
+                        key={key}
+                        className="flex items-center gap-2 text-sm text-[var(--text-main)]"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={formData[key]}
+                          onChange={(e) =>
+                            setFormData({
+                              ...formData,
+                              [key]: e.target.checked,
+                            })
+                          }
+                        />
+                        {label}
+                      </label>
+                    ))}
+                  </div>
+                  <p className="text-xs text-[var(--text-muted)] mt-1">
+                    Turned off: what's there stays readable, but nothing new can
+                    be added.
                   </p>
                 </div>
 

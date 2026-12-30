@@ -87,6 +87,7 @@ export function EventDetail() {
     date: "",
     funding_source: "company" as FundingSource,
     creditor: null as number | null,
+    pay_by: "" as string | null,
   });
 
   // Feedback
@@ -215,6 +216,7 @@ export function EventDetail() {
       date: "",
       funding_source: "company",
       creditor: null,
+      pay_by: "",
     });
     setIsAddExpenseOpen(true);
   };
@@ -225,7 +227,30 @@ export function EventDetail() {
   const payBack = (exp: any) =>
     canPayBack && isPayableExpense(exp) ? () => setPayFor(exp) : undefined;
 
+  const confirmPlanned = async (exp: any) => {
+    try {
+      await ExpenseService.confirm(exp.expense_id);
+      showNotification("Cost confirmed: it now counts as spent.", "success");
+      fetchExpenses();
+      fetchEvent();
+    } catch (e: any) {
+      showNotification(
+        e?.response?.data?.error || "Couldn't confirm this cost.",
+        "error",
+      );
+    }
+  };
+
   const expenseActions = (exp: any) => [
+    ...(exp.planned_amount != null
+      ? [
+          {
+            label: "Confirm cost (spent)",
+            icon: Edit2,
+            onClick: () => confirmPlanned(exp),
+          },
+        ]
+      : []),
     { label: "Edit", icon: Edit2, onClick: () => openEditExpense(exp) },
     {
       label: "Duplicate",
@@ -268,6 +293,7 @@ export function EventDetail() {
       date: expense.date || "",
       funding_source: expense.funding_source || "company",
       creditor: expense.creditor ?? null,
+      pay_by: expense.pay_by || "",
     });
     setIsAddExpenseOpen(true);
   };
@@ -291,6 +317,10 @@ export function EventDetail() {
         date: expenseForm.date || null,
         funding_source: expenseForm.funding_source,
         creditor: expenseForm.creditor,
+        pay_by:
+          expenseForm.funding_source === "company"
+            ? null
+            : expenseForm.pay_by || null,
       };
       const saved = editingExpense
         ? (await ExpenseService.update(editingExpense.expense_id, payload)).data
@@ -376,7 +406,10 @@ export function EventDetail() {
         target_event: parseInt(id),
         source_event: parseInt(selectedSourceEvent),
       });
-      showNotification("Expenses cloned successfully!", "success");
+      showNotification(
+        "Costs copied as Planned. Confirm each one when it is spent.",
+        "success",
+      );
       setIsCloneExpenseOpen(false);
       fetchExpenses();
       fetchEvent();
@@ -791,11 +824,21 @@ export function EventDetail() {
                         {exp.description || "—"}
                       </td>
                       <td className="py-3 pr-4 text-right font-bold text-[var(--text-main)] flex items-center justify-end">
-                        <RevenueDisplay
-                          amount={`${defaultCurrencySymbol}${formatCurrency(
-                            exp.amount,
-                          )}`}
-                        />
+                        {exp.planned_amount != null ? (
+                          <span
+                            className="text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5"
+                            title="Copied from another project. Not counted until you confirm it."
+                          >
+                            Planned · last time {defaultCurrencySymbol}
+                            {formatCurrency(exp.planned_amount)}
+                          </span>
+                        ) : (
+                          <RevenueDisplay
+                            amount={`${defaultCurrencySymbol}${formatCurrency(
+                              exp.amount,
+                            )}`}
+                          />
+                        )}
                       </td>
                       <td
                         className="py-3 pr-0 text-right"
@@ -883,11 +926,21 @@ export function EventDetail() {
                     </div>
                     <div className="text-right shrink-0">
                       <p className="font-bold text-[var(--text-main)] flex items-center justify-end">
-                        <RevenueDisplay
-                          amount={`${defaultCurrencySymbol}${formatCurrency(
-                            exp.amount,
-                          )}`}
-                        />
+                        {exp.planned_amount != null ? (
+                          <span
+                            className="text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5"
+                            title="Copied from another project. Not counted until you confirm it."
+                          >
+                            Planned · last time {defaultCurrencySymbol}
+                            {formatCurrency(exp.planned_amount)}
+                          </span>
+                        ) : (
+                          <RevenueDisplay
+                            amount={`${defaultCurrencySymbol}${formatCurrency(
+                              exp.amount,
+                            )}`}
+                          />
+                        )}
                       </p>
                     </div>
                   </div>
@@ -1233,9 +1286,18 @@ export function EventDetail() {
                   value={{
                     funding_source: expenseForm.funding_source,
                     creditor: expenseForm.creditor,
+                    pay_by: expenseForm.pay_by,
                   }}
                   onChange={(f) => setExpenseForm({ ...expenseForm, ...f })}
                   locked={Number(editingExpense?.amount_repaid) > 0}
+                  vendorName={
+                    expenseForm.expense_type === "vendor" && expenseForm.vendor
+                      ? vendors.find(
+                          (v: any) =>
+                            String(v.vendor_id) === String(expenseForm.vendor),
+                        )?.business_name || ""
+                      : null
+                  }
                 />
 
                 <div className="space-y-2">
@@ -1290,7 +1352,12 @@ export function EventDetail() {
                       ? !String(expenseForm.vendor ?? "").trim()
                       : !expenseForm.name?.trim()) ||
                     (expenseForm.funding_source !== "company" &&
-                      !expenseForm.creditor)
+                      !expenseForm.creditor &&
+                      !(
+                        expenseForm.funding_source === "on_credit" &&
+                        expenseForm.expense_type === "vendor" &&
+                        expenseForm.vendor
+                      ))
                   }
                   className="px-6 py-2.5 bg-brand-primary text-white font-bold rounded-xl hover:bg-brand-secondary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >

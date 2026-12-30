@@ -122,6 +122,7 @@ export interface ExpenseLineItem {
   after_event_payment_percentage?: number | null;
   description?: string;
   date?: string | null;
+  pay_by?: string | null;
 }
 
 export interface GeneralExpense {
@@ -134,6 +135,9 @@ export interface GeneralExpense {
   amount: number;
   description?: string;
   date?: string | null;
+  pay_by?: string | null;
+  category?: string;
+  category_label?: string;
 }
 
 export interface ChecklistTask {
@@ -146,6 +150,9 @@ export interface ChecklistTask {
   due_date?: string;
   is_done: boolean;
   position: number;
+  assigned_to?: number | null;
+  assigned_to_name?: string | null;
+  is_late?: boolean;
   subtasks?: ChecklistTask[];
 }
 
@@ -344,6 +351,18 @@ export interface DebtRow {
   event_name?: string | null;
   can_review?: boolean;
   allocate?: string;
+  /** When the company means to pay it back, and how late that is. */
+  pay_by?: string | null;
+  days_late?: number;
+  /** A vendor's before/after-event split. */
+  schedule?:
+    | {
+        label: string;
+        amount: string;
+        outstanding: string;
+        due: string | null;
+      }[]
+    | null;
 }
 
 export interface RepaymentRecord {

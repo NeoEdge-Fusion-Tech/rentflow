@@ -67,6 +67,8 @@ class FundedExpense(models.Model):
         related_name="+",
     )
     reviewed_at = models.DateTimeField(null=True, blank=True)
+    # When a debt should be paid (issue 22). Only for debts.
+    pay_by = models.DateField(null=True, blank=True)
 
     class Meta:
         abstract = True
@@ -184,6 +186,8 @@ class MoneyReceived(models.Model):
     amount = models.DecimalField(max_digits=20, decimal_places=2)
     date = models.DateField()
     purpose = models.CharField(max_length=255, blank=True)
+    # When the company means to pay it back (issue 22).
+    pay_by = models.DateField(null=True, blank=True)
     # The company account the money landed in.
     bank_account = models.ForeignKey(
         "users.BankAccount",

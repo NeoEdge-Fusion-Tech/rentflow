@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { ClientHistory } from "../components/ClientHistory";
 import {
   Users,
   Search,
@@ -22,7 +23,7 @@ import {
   List,
 } from "lucide-react";
 import { ActionMenu } from "../components/ActionMenu";
-import { cn } from "@/src/utils";
+import { apiErrorMessage, cn } from "@/src/utils";
 import { useNotification } from "../context/NotificationContext";
 import { ClientService } from "@/src/api";
 
@@ -99,7 +100,7 @@ export function Clients() {
       label: "Delete",
       icon: Trash2,
       danger: true,
-      onClick: () => handleDelete(client.client_id),
+      onClick: () => handleDelete(client.client_id, client),
     },
   ];
 
@@ -172,11 +173,30 @@ export function Clients() {
     setIsModalOpen(true);
   };
 
-  const handleDelete = async (id: number) => {
+  const handleDelete = async (id: number, client?: any) => {
+    const name =
+      client?.business_name ||
+      [client?.first_name, client?.last_name].filter(Boolean).join(" ") ||
+      "this client";
+    const links = [
+      client?.bookings_count
+        ? `${client.bookings_count} booking${
+            client.bookings_count === 1 ? "" : "s"
+          }`
+        : "",
+      client?.standalone_invoices_count
+        ? `${client.standalone_invoices_count} invoice${
+            client.standalone_invoices_count === 1 ? "" : "s"
+          }`
+        : "",
+    ].filter(Boolean);
     showConfirm({
-      title: "Delete Client",
-      message:
-        "Are you sure you want to delete this client? All historic data will be preserved but the profile will be removed.",
+      title: `Delete ${name}?`,
+      message: links.length
+        ? `${name} has ${links.join(
+            " and ",
+          )}, so they can't be deleted. Mark them inactive instead: their history is kept.`
+        : `Delete ${name}? Only a client with no bookings, invoices or quotations can be deleted. This can't be undone.`,
       type: "danger",
       confirmText: "Delete",
       onConfirm: async () => {
@@ -186,7 +206,10 @@ export function Clients() {
           fetchClients();
         } catch (e) {
           console.error("Failed to delete client", e);
-          showNotification("Failed to delete client", "error");
+          showNotification(
+            apiErrorMessage(e, "Failed to delete client"),
+            "error",
+          );
         }
       },
     });
@@ -213,21 +236,52 @@ export function Clients() {
       }
     });
 
-    try {
-      if (editingClient) {
-        await ClientService.update(editingClient.client_id, payload);
-      } else {
-        await ClientService.create(payload);
-      }
+    const done = () => {
       setIsModalOpen(false);
       showNotification(
         editingClient ? "Client updated!" : "Client created!",
         "success",
       );
       fetchClients();
-    } catch (error) {
-      console.error("Failed to save client", error);
-      showNotification("Failed to save client", "error");
+    };
+    try {
+      if (editingClient) {
+        await ClientService.update(editingClient.client_id, payload);
+      } else {
+        await ClientService.create(payload);
+      }
+      done();
+    } catch (error: any) {
+      const data = error.response?.data || {};
+      if (data.duplicate && !editingClient) {
+        // Same phone or email as someone already here (issue 46).
+        showConfirm({
+          title: "This client may already exist",
+          message: `${data.duplicate} Add a new client anyway?`,
+          type: "info",
+          confirmText: "Add anyway",
+          onConfirm: async () => {
+            try {
+              await ClientService.create(payload, true);
+              done();
+            } catch (err: any) {
+              showNotification(
+                apiErrorMessage(err, "Failed to save client"),
+                "error",
+              );
+            }
+          },
+        });
+        return;
+      }
+      showNotification(
+        data.duplicate ||
+          data.phone_number?.[0] ||
+          data.contact_phone?.[0] ||
+          data.email?.[0] ||
+          "Failed to save client",
+        "error",
+      );
     }
   };
 
@@ -443,11 +497,15 @@ export function Clients() {
                 </div>
                 <div className="flex items-center gap-3 text-sm text-[var(--text-muted)]">
                   <Phone className="w-4 h-4 text-[var(--text-muted)]" />
-                  {client.phone_number || "N/A"}
+                  {client.phone_number || "No phone yet"}
                 </div>
                 <div className="flex items-center gap-3 text-sm text-[var(--text-muted)]">
                   <MapPin className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                  <span className="truncate">{client.address || "N/A"}</span>
+                  <span className="truncate">
+                    {[client.address, client.city, client.state, client.country]
+                      .filter(Boolean)
+                      .join(", ") || "No address yet"}
+                  </span>
                 </div>
               </div>
 
@@ -465,7 +523,9 @@ export function Clients() {
                   <div className="flex items-center gap-1.5">
                     <Receipt className="w-4 h-4 text-[var(--text-muted)]" />
                     <span className="text-xs font-bold text-[var(--text-main)]">
-                      {client.standalone_invoices_count || 0}
+                      {client.invoices_count ??
+                        client.standalone_invoices_count ??
+                        0}
                     </span>
                     <span className="text-xs text-[var(--text-muted)]">
                       Invoices
@@ -1472,6 +1532,8 @@ export function Clients() {
                   </p>
                 </div>
               )}
+
+              <ClientHistory clientId={viewingClient.client_id} />
             </div>
 
             <div className="flex items-center justify-end p-6 border-t border-[var(--border-soft)] bg-[var(--bg-surface)] shrink-0">

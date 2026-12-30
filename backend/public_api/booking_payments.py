@@ -170,10 +170,9 @@ def finalize_payment(reference, paystack_data, request=None):
         payment.payment_date = timezone.now()
         payment.save()  # signals: create Receipt, sync booking.amount_paid
 
+        # The ledger refresh (payment signals) books a reserved booking once
+        # the deposit is in (inventory/store_flow.py).
         booking.refresh_from_db()
-        if booking.status in ("request", "processed"):
-            booking.status = "booked"
-            booking.save(update_fields=["status", "payment_status"])
 
         invoice = Invoice.objects.filter(booking=booking).first()
         if invoice is not None and payment.invoice_record_id is None:

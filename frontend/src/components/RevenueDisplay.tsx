@@ -3,6 +3,8 @@ import { Eye, EyeOff } from "lucide-react";
 import { useVisibility } from "../context/VisibilityContext";
 
 interface RevenueDisplayProps {
+  /** Allowed so lists can key it (this setup's JSX types don't add it). */
+  key?: React.Key;
   amount: string | number;
   className?: string;
   iconClassName?: string;

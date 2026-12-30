@@ -13,7 +13,12 @@ import {
   Navigate,
 } from "react-router-dom";
 import { Sidebar } from "./components/Sidebar";
-import { isValidatorOnly } from "./context/usePermissions";
+import {
+  canOpenPage,
+  isAppPage,
+  isValidatorOnly,
+} from "./context/usePermissions";
+import { ForbiddenPage, NotFoundPage } from "./pages/ErrorPage";
 import { Dashboard } from "./pages/Dashboard";
 import { Inventory } from "./pages/Inventory";
 import { Clients } from "./pages/Clients";
@@ -58,6 +63,7 @@ import { Onboarding } from "./pages/Onboarding";
 import { VerifyEmail } from "./pages/VerifyEmail";
 import { ForgotPassword } from "./pages/ForgotPassword";
 import { ResetPassword } from "./pages/ResetPassword";
+import { SetPassword } from "./pages/SetPassword";
 import {
   Menu,
   Bell,
@@ -80,6 +86,8 @@ import { About } from "./pages/About";
 import { FeedbackForms } from "./pages/FeedbackForms";
 import { PublicFeedback } from "./pages/PublicFeedback";
 import { PublicInvoiceView } from "./pages/PublicInvoiceView";
+import { CustomerBooking } from "./pages/CustomerBooking";
+import { setCacheOrg } from "./components/Loading";
 import { Landing } from "./pages/Landing";
 import { Analytics } from "./pages/Analytics";
 import { ReportDetail, Reports } from "./pages/Reports";
@@ -113,7 +121,10 @@ function AppLayout() {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const isAuthRoute =
+  const hasToken = !!(
+    localStorage.getItem("token") || sessionStorage.getItem("token")
+  );
+  const isKnownPublicPage =
     [
       "/",
       "/pricing",
@@ -127,12 +138,18 @@ function AppLayout() {
       "/verify-email",
       "/forgot-password",
       "/reset-password",
+      "/set-password",
     ].includes(location.pathname) ||
     location.pathname.startsWith("/f/") ||
     location.pathname.startsWith("/i/") ||
+    location.pathname.startsWith("/b/") ||
     location.pathname.startsWith("/marketplace") ||
     location.pathname.startsWith("/public/store/") ||
     location.pathname.startsWith("/public/organizations/");
+  // A wrong address: visitors get the 404 page (not the sign-in page), and
+  // signed-in people get it inside the app.
+  const isUnknownPage = !isKnownPublicPage && !isAppPage(location.pathname);
+  const isAuthRoute = isKnownPublicPage || (isUnknownPage && !hasToken);
   // Public pages anyone may view, signed in or not (no dashboard redirect).
   const isPublicPage =
     location.pathname === "/pricing" ||
@@ -140,9 +157,11 @@ function AppLayout() {
     location.pathname === "/budget-calculator" ||
     location.pathname.startsWith("/f/") ||
     location.pathname.startsWith("/i/") ||
+    location.pathname.startsWith("/b/") ||
     location.pathname.startsWith("/marketplace") ||
     location.pathname.startsWith("/public/store/") ||
-    location.pathname.startsWith("/public/organizations/");
+    location.pathname.startsWith("/public/organizations/") ||
+    (isUnknownPage && !hasToken);
 
   // Validator-only users can't open the rest of the app.
   useEffect(() => {
@@ -211,6 +230,8 @@ function AppLayout() {
     try {
       const res = await AuthService.getMe();
       setCurrentUser(res.data);
+      // Saved lists belong to one company: switching clears them.
+      setCacheOrg(res.data?.organization?.id ?? res.data?.organization);
       setProfileData({
         first_name: res.data.first_name || "",
         last_name: res.data.last_name || "",
@@ -296,9 +317,11 @@ function AppLayout() {
             <Route path="/verify-email" element={<VerifyEmail />} />
             <Route path="/forgot-password" element={<ForgotPassword />} />
             <Route path="/reset-password" element={<ResetPassword />} />
+            <Route path="/set-password" element={<SetPassword />} />
             <Route path="/onboarding" element={<Onboarding />} />
             <Route path="/f/:uuid" element={<PublicFeedback />} />
             <Route path="/i/:token" element={<PublicInvoiceView />} />
+            <Route path="/b/:token" element={<CustomerBooking />} />
 
             {/* Public Rentals / Marketplace */}
             <Route
@@ -366,9 +389,10 @@ function AppLayout() {
                 </ComingSoonMask>
               }
             />
+            <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </div>
-        {location.pathname !== "/" && <Footer />}
+        {location.pathname !== "/" && !isUnknownPage && <Footer />}
       </div>
     );
   }
@@ -547,95 +571,101 @@ function AppLayout() {
               currentUser.organization_id && (
                 <PendingVendorReviewsBanner key={currentUser.organization_id} />
               )}
-            <Routes>
-              <Route path="/dashboard" element={<Dashboard />} />
-              <Route path="/inventory" element={<Inventory />} />
-              <Route path="/clients" element={<Clients />} />
-              <Route path="/vendors" element={<Vendors />} />
-              <Route path="/bookings" element={<Bookings />} />
-              <Route path="/invoices" element={<Invoices />} />
-              <Route path="/invoices/new" element={<InvoiceEditor />} />
-              <Route path="/invoices/:id/edit" element={<InvoiceEditor />} />
-              <Route
-                path="/invoices/:id/preview"
-                element={<InvoicePreview />}
-              />
-              <Route path="/quotations" element={<Quotations />} />
-              <Route path="/quotations/new" element={<QuotationEditor />} />
-              <Route
-                path="/quotations/:id/edit"
-                element={<QuotationEditor />}
-              />
-              <Route
-                path="/quotations/:id/preview"
-                element={<QuotationPreview />}
-              />
-              <Route path="/events" element={<Events />} />
-              <Route path="/events/:id" element={<EventDetail />} />
-              <Route path="/general-expenses" element={<GeneralExpenses />} />
-              <Route path="/payables" element={<Payables />} />
-              <Route path="/analytics" element={<Analytics />} />
-              <Route path="/reports" element={<Reports />} />
-              <Route path="/reports/:id" element={<ReportDetail />} />
-              <Route path="/feedback-forms" element={<FeedbackForms />} />
-              <Route path="/task-checklist" element={<TaskChecklist />} />
-              <Route path="/support" element={<Support />} />
-              <Route path="/payments" element={<Payments />} />
-              {/* The scanner now lives inside the Validator. */}
-              <Route
-                path="/scanner"
-                element={<Navigate to="/validation" replace />}
-              />
-              <Route path="/settings" element={<Settings />} />
-              <Route path="/rental-settings" element={<BookingSettings />} />
-              <Route path="/validation" element={<Validation />} />
-              <Route path="/validation/:id" element={<BookingValidation />} />
+            {currentUser && !canOpenPage(currentUser, location.pathname) ? (
+              // The server refuses this page's data for this role anyway.
+              <ForbiddenPage inApp />
+            ) : (
+              <Routes>
+                <Route path="/dashboard" element={<Dashboard />} />
+                <Route path="/inventory" element={<Inventory />} />
+                <Route path="/clients" element={<Clients />} />
+                <Route path="/vendors" element={<Vendors />} />
+                <Route path="/bookings" element={<Bookings />} />
+                <Route path="/invoices" element={<Invoices />} />
+                <Route path="/invoices/new" element={<InvoiceEditor />} />
+                <Route path="/invoices/:id/edit" element={<InvoiceEditor />} />
+                <Route
+                  path="/invoices/:id/preview"
+                  element={<InvoicePreview />}
+                />
+                <Route path="/quotations" element={<Quotations />} />
+                <Route path="/quotations/new" element={<QuotationEditor />} />
+                <Route
+                  path="/quotations/:id/edit"
+                  element={<QuotationEditor />}
+                />
+                <Route
+                  path="/quotations/:id/preview"
+                  element={<QuotationPreview />}
+                />
+                <Route path="/events" element={<Events />} />
+                <Route path="/events/:id" element={<EventDetail />} />
+                <Route path="/general-expenses" element={<GeneralExpenses />} />
+                <Route path="/payables" element={<Payables />} />
+                <Route path="/analytics" element={<Analytics />} />
+                <Route path="/reports" element={<Reports />} />
+                <Route path="/reports/:id" element={<ReportDetail />} />
+                <Route path="/feedback-forms" element={<FeedbackForms />} />
+                <Route path="/task-checklist" element={<TaskChecklist />} />
+                <Route path="/support" element={<Support />} />
+                <Route path="/payments" element={<Payments />} />
+                {/* The scanner now lives inside the Validator. */}
+                <Route
+                  path="/scanner"
+                  element={<Navigate to="/validation" replace />}
+                />
+                <Route path="/settings" element={<Settings />} />
+                <Route path="/rental-settings" element={<BookingSettings />} />
+                <Route path="/validation" element={<Validation />} />
+                <Route path="/validation/:id" element={<BookingValidation />} />
 
-              {/* Super Admin Routes */}
-              <Route path="/superadmin" element={<SuperAdminDashboard />} />
-              <Route
-                path="/superadmin/organizations"
-                element={<Organizations />}
-              />
-              <Route
-                path="/superadmin/organizations/:id"
-                element={<OrganizationDetail />}
-              />
-              <Route path="/superadmin/users" element={<SuperAdminUsers />} />
-              <Route path="/superadmin/currencies" element={<Currencies />} />
-              <Route
-                path="/superadmin/marketplace-tags"
-                element={<MarketplaceTags />}
-              />
-              <Route
-                path="/superadmin/bookings"
-                element={<SuperAdminBookings />}
-              />
-              <Route
-                path="/superadmin/invoices"
-                element={<SuperAdminInvoices />}
-              />
-              <Route
-                path="/superadmin/quotations"
-                element={<SuperAdminQuotations />}
-              />
-              <Route
-                path="/superadmin/subscriptions"
-                element={<SuperAdminSubscriptions />}
-              />
-              <Route
-                path="/superadmin/subscription-plans"
-                element={<SuperAdminSubscriptionPlans />}
-              />
-              <Route
-                path="/superadmin/global-config"
-                element={<GlobalConfig />}
-              />
-              <Route
-                path="/superadmin/revenue"
-                element={<SuperAdminRevenue />}
-              />
-            </Routes>
+                {/* Super Admin Routes */}
+                <Route path="/superadmin" element={<SuperAdminDashboard />} />
+                <Route
+                  path="/superadmin/organizations"
+                  element={<Organizations />}
+                />
+                <Route
+                  path="/superadmin/organizations/:id"
+                  element={<OrganizationDetail />}
+                />
+                <Route path="/superadmin/users" element={<SuperAdminUsers />} />
+                <Route path="/superadmin/currencies" element={<Currencies />} />
+                <Route
+                  path="/superadmin/marketplace-tags"
+                  element={<MarketplaceTags />}
+                />
+                <Route
+                  path="/superadmin/bookings"
+                  element={<SuperAdminBookings />}
+                />
+                <Route
+                  path="/superadmin/invoices"
+                  element={<SuperAdminInvoices />}
+                />
+                <Route
+                  path="/superadmin/quotations"
+                  element={<SuperAdminQuotations />}
+                />
+                <Route
+                  path="/superadmin/subscriptions"
+                  element={<SuperAdminSubscriptions />}
+                />
+                <Route
+                  path="/superadmin/subscription-plans"
+                  element={<SuperAdminSubscriptionPlans />}
+                />
+                <Route
+                  path="/superadmin/global-config"
+                  element={<GlobalConfig />}
+                />
+                <Route
+                  path="/superadmin/revenue"
+                  element={<SuperAdminRevenue />}
+                />
+                <Route path="*" element={<NotFoundPage inApp />} />
+              </Routes>
+            )}
           </div>
           <Footer className="mt-8" />
         </main>

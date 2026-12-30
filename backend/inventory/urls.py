@@ -8,6 +8,7 @@ from .views import (
     BookingItemViewSet,
     BookingItemUnitViewSet,
     TenantStatsAPIView,
+    StoreFlowCronView,
     ScanItemAPIView,
     OrganizationBookingSettingsAPIView,
     MarketplaceTagViewSet,
@@ -33,6 +34,7 @@ router.register(r"handover-checks", HandoverCheckViewSet)
 
 urlpatterns = [
     path("stats/", TenantStatsAPIView.as_view(), name="tenant-stats"),
+    path("cron/store-flow/", StoreFlowCronView.as_view(), name="store-flow-cron"),
     path("scan/", ScanItemAPIView.as_view(), name="scan-item"),
     path(
         "validation/bookings/",

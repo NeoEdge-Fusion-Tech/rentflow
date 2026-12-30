@@ -55,6 +55,34 @@ class AnnualReportViewSet(viewsets.ReadOnlyModelViewSet):
             qs = qs.filter(report_type=params["report_type"])
         return qs
 
+    @action(detail=True, methods=["post"])
+    def refresh(self, request, pk=None):
+        """Rebuild this year's reports from today's data, e.g. after late
+        costs were entered (issue 35). Admins of the organization only."""
+        from .services import ensure_annual_reports
+
+        report = self.get_object()
+        user = request.user
+        if not (user.is_superuser or user.role == "admin"):
+            return Response(
+                {"error": "Only organization admins can refresh reports."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        try:
+            ensure_annual_reports(
+                report.organization,
+                report.year,
+                trigger="manual",
+                user=user,
+                force=True,
+                notify=False,
+            )
+        except ValueError as e:
+            return Response({"error": str(e)}, status=400)
+        return Response(
+            {"message": f"{report.year} reports rebuilt from today's data."}
+        )
+
     def get_serializer_class(self):
         if self.action == "retrieve":
             return AnnualReportDetailSerializer
@@ -90,6 +118,44 @@ class AnnualReportViewSet(viewsets.ReadOnlyModelViewSet):
             f'{disposition}; filename="{pdf_filename(report)}"'
         )
         _mark_viewed(request.user, [report])
+        return response
+
+    @action(detail=False, methods=["get"])
+    def now(self, request):
+        """GET ?year=&report_type=financial|inventory: a report built now
+        from today's data, as a PDF, without waiting for 1 January (issue
+        33). For this year it covers 1 January to today. Nothing is saved."""
+        from .builders import BUILDERS
+
+        org = request.user.organization
+        if org is None:
+            return Response({"error": "No organization."}, status=400)
+        today = timezone.now().astimezone(org.tzinfo).date()
+        try:
+            year = int(request.query_params.get("year") or today.year)
+        except ValueError:
+            return Response({"error": "Invalid year."}, status=400)
+        if year > today.year or year < 2000:
+            return Response(
+                {"error": "Choose this year or an earlier one."}, status=400
+            )
+        report_type = request.query_params.get("report_type") or "financial"
+        if report_type not in AnnualReport.TYPES:
+            return Response({"error": "Unknown report type."}, status=400)
+        report = AnnualReport(
+            organization=org,
+            year=year,
+            report_type=report_type,
+            data=BUILDERS[report_type](org, year),
+            generated_at=timezone.now(),
+        )
+        report.so_far = year == today.year
+        content = generate_annual_report_pdf(report)
+        response = HttpResponse(content, content_type="application/pdf")
+        disposition = "inline" if request.query_params.get("inline") else "attachment"
+        response["Content-Disposition"] = (
+            f'{disposition}; filename="{pdf_filename(report)}"'
+        )
         return response
 
     @action(detail=False, methods=["get"])

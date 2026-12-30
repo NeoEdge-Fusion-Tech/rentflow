@@ -19,14 +19,16 @@ import {
   Upload,
   ReceiptText,
   Share2,
+  RotateCcw,
 } from "lucide-react";
-import { cn } from "@/src/utils";
+import { apiErrorMessage, cn } from "@/src/utils";
 import { useNotification } from "../context/NotificationContext";
 import { InvoiceService, AuthService, readIssueResult } from "../api";
 import { RecordPaymentModal } from "../components/RecordPaymentModal";
 import { RevenueDisplay } from "../components/RevenueDisplay";
 import { UploadInvoiceModal } from "../components/UploadInvoiceModal";
 import { ActionMenu } from "../components/ActionMenu";
+import { CreditNoteModal } from "../components/CreditNoteModal";
 import {
   DateFilterBar,
   DEFAULT_DATE_FILTER,
@@ -72,6 +74,7 @@ export function Invoices() {
 
   const defaultCurrencySymbol = localStorage.getItem("currencySymbol") || "$";
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [creditFor, setCreditFor] = useState<any | null>(null);
 
   useEffect(() => {
     AuthService.getMe()
@@ -181,13 +184,31 @@ export function Invoices() {
     });
   };
 
-  const handleDelete = (id: number) => {
+  const handleRestore = async (invoice: any) => {
+    try {
+      const res = await InvoiceService.restore(invoice.invoice_id);
+      showNotification(res.data?.message || "Invoice restored", "success");
+      fetchInvoices();
+    } catch (err: any) {
+      showNotification(apiErrorMessage(err, "Couldn't restore it"), "error");
+    }
+  };
+
+  const handleDelete = (invoice: any) => {
+    const id = invoice.invoice_id;
     const isTrash = activeTab === "Trash";
+    // Name the record and what it's linked to (issue 64).
+    const who = invoice.client_name ? ` for ${invoice.client_name}` : "";
+    const linked = invoice.booking
+      ? ` It stays linked to booking #${invoice.booking}.`
+      : "";
     showConfirm({
-      title: isTrash ? "Permanently Delete Invoice" : "Move to Trash",
+      title: isTrash
+        ? `Delete ${invoice.invoice_number} for good?`
+        : `Move ${invoice.invoice_number} to the trash?`,
       message: isTrash
-        ? "Are you sure you want to permanently delete this invoice? This action cannot be undone."
-        : "Are you sure you want to move this invoice to the trash? It will be marked as cancelled.",
+        ? `${invoice.invoice_number}${who} will be deleted for good. This can't be undone.`
+        : `${invoice.invoice_number}${who} goes to the trash. You can restore it from there.${linked}`,
       type: "danger",
       confirmText: isTrash ? "Permanently Delete" : "Move to Trash",
       onConfirm: async () => {
@@ -201,9 +222,7 @@ export function Invoices() {
         } catch (err: any) {
           console.error("Failed to delete invoice", err);
           showNotification(
-            err.response?.data?.error ||
-              err.response?.data?.detail ||
-              "Failed to delete invoice",
+            apiErrorMessage(err, "Failed to delete invoice"),
             "error",
           );
         }
@@ -215,13 +234,16 @@ export function Invoices() {
     showConfirm({
       title: "Empty Trash",
       message:
-        "Are you sure you want to permanently delete all invoices in the trash? This action cannot be undone.",
+        "Permanently delete the invoices in the trash? Invoices with payments recorded are kept. This can't be undone.",
       type: "danger",
       confirmText: "Empty Trash",
       onConfirm: async () => {
         try {
-          await InvoiceService.emptyTrash();
-          showNotification("Trash emptied successfully", "success");
+          const res = await InvoiceService.emptyTrash();
+          showNotification(
+            res?.data?.message || "Trash emptied successfully",
+            "success",
+          );
           fetchInvoices();
         } catch (err: any) {
           console.error("Failed to empty trash", err);
@@ -371,6 +393,13 @@ export function Invoices() {
                       >
                         {invoice.status.replace("_", " ")}
                       </span>
+                      {Number(invoice.credited) > 0 && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-violet-50 text-violet-700 border border-violet-100">
+                          {Number(invoice.refund_due) > 0
+                            ? "Refund due"
+                            : "Credited"}
+                        </span>
+                      )}
                     </div>
                     <h3 className="text-lg font-bold text-[var(--text-main)] mt-0.5">
                       {invoice.client_name || "Client not set"}
@@ -527,6 +556,20 @@ export function Invoices() {
                             },
                           ]
                         : []),
+                      // Paid (in part): money is taken off with a credit
+                      // note, not by editing the invoice.
+                      ...(Number(invoice.amount_paid) > 0 &&
+                      invoice.status !== "cancelled"
+                        ? [
+                            {
+                              label: invoice.credit_notes?.length
+                                ? `Credit notes (${invoice.credit_notes.length})`
+                                : "Credit note",
+                              icon: ReceiptText,
+                              onClick: () => setCreditFor(invoice),
+                            },
+                          ]
+                        : []),
                       ...(invoice.status !== "paid" &&
                       invoice.status !== "cancelled"
                         ? [
@@ -539,6 +582,15 @@ export function Invoices() {
                         : []),
                       // Only drafts can be deleted (to trash); admins can
                       // permanently delete what's in the trash.
+                      ...(invoice.status === "cancelled"
+                        ? [
+                            {
+                              label: "Restore",
+                              icon: RotateCcw,
+                              onClick: () => handleRestore(invoice),
+                            },
+                          ]
+                        : []),
                       ...(invoice.status === "draft" ||
                       (invoice.status === "cancelled" &&
                         currentUser?.role === "admin")
@@ -550,7 +602,7 @@ export function Invoices() {
                                   : "Delete",
                               icon: Trash2,
                               danger: true,
-                              onClick: () => handleDelete(invoice.invoice_id),
+                              onClick: () => handleDelete(invoice),
                             },
                           ]
                         : []),
@@ -562,6 +614,14 @@ export function Invoices() {
           ))
         )}
       </div>
+
+      {creditFor && (
+        <CreditNoteModal
+          invoice={creditFor}
+          onClose={() => setCreditFor(null)}
+          onChanged={() => fetchInvoices(currentPage)}
+        />
+      )}
 
       {/* Pagination */}
       {!isLoading && totalCount > 0 && (

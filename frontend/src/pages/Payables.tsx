@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ListLoading, LoadFailed } from "../components/Loading";
 import { Check, CheckCircle2, HandCoins, PiggyBank, X } from "lucide-react";
 import { AuthService, PayablesService } from "@/src/api";
 import { cn } from "@/src/utils";
@@ -42,8 +43,12 @@ export function Payables() {
   const [forbidden, setForbidden] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
   const [receiving, setReceiving] = useState(false);
+  // Until the first answer, don't claim nobody is owed (issue 23).
+  const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const load = async () => {
+    setLoadFailed(false);
     try {
       const [s, c, cl] = await Promise.all([
         PayablesService.summary(),
@@ -53,9 +58,13 @@ export function Payables() {
       setSummary(s.data);
       setCreditors(c.data);
       setClaims(cl.data);
+      setLoaded(true);
     } catch (err: any) {
       if (err?.response?.status === 403) setForbidden(true);
-      else showNotification(apiError(err), "error");
+      else {
+        setLoadFailed(true);
+        showNotification(apiError(err), "error");
+      }
     }
   };
 
@@ -159,6 +168,25 @@ export function Payables() {
         </div>
       )}
 
+      {summary &&
+        (Number(summary.late_count) > 0 ||
+          Number(summary.due_soon_count) > 0) && (
+          <div className="flex flex-wrap gap-2">
+            {Number(summary.late_count) > 0 && (
+              <span className="px-3 py-2 rounded-xl bg-rose-500/10 text-rose-600 text-xs font-bold">
+                {summary.late_count} late ·{" "}
+                <Money sym={sym} value={summary.late_amount} />
+              </span>
+            )}
+            {Number(summary.due_soon_count) > 0 && (
+              <span className="px-3 py-2 rounded-xl bg-amber-500/10 text-amber-600 text-xs font-bold">
+                {summary.due_soon_count} due in the next 7 days ·{" "}
+                <Money sym={sym} value={summary.due_soon_amount} />
+              </span>
+            )}
+          </div>
+        )}
+
       {summary && Number(summary.outstanding) > 0 && (
         <section className="p-4 rounded-2xl border border-[var(--border-soft)] bg-[var(--bg-surface)]">
           <p className="text-xs font-black uppercase tracking-widest text-[var(--text-muted)] mb-3">
@@ -203,7 +231,13 @@ export function Payables() {
             {showAll ? "Only those owed" : "Show everyone"}
           </button>
         </div>
-        {creditors.length === 0 ? (
+        {!loaded ? (
+          loadFailed ? (
+            <LoadFailed what="who the company owes" onRetry={load} />
+          ) : (
+            <ListLoading what="who the company owes" rows={3} />
+          )
+        ) : creditors.length === 0 ? (
           <div className="p-8 text-center rounded-2xl border border-dashed border-[var(--border-soft)] text-sm text-[var(--text-muted)]">
             <HandCoins className="w-8 h-8 mx-auto mb-2 opacity-50" />
             The company doesn't owe anyone right now. When an expense is paid
@@ -584,7 +618,7 @@ function CreditorDrawer({
                   <button
                     type="button"
                     onClick={() => setRepaying(true)}
-                    className="flex-1 h-11 rounded-xl bg-brand-primary text-brand-accent font-bold text-sm hover:opacity-90"
+                    className="w-full sm:flex-1 min-h-[2.75rem] py-2.5 px-4 rounded-xl bg-brand-primary text-brand-accent font-bold text-sm hover:opacity-90"
                   >
                     Record repayment
                   </button>
@@ -592,7 +626,7 @@ function CreditorDrawer({
                 <button
                   type="button"
                   onClick={() => setReceiving(true)}
-                  className="flex-1 h-11 rounded-xl border border-[var(--border-soft)] text-[var(--text-main)] font-bold text-sm hover:border-brand-primary"
+                  className="w-full sm:flex-1 min-h-[2.75rem] py-2.5 px-4 rounded-xl border border-[var(--border-soft)] text-[var(--text-main)] font-bold text-sm hover:border-brand-primary"
                   title="They lent or advanced the company money"
                 >
                   Money received from them

@@ -25,6 +25,13 @@ export function clearSession() {
     s.removeItem("token");
     s.removeItem("refresh_token");
   }
+  // Lists saved for "coming back" belong to the person signing out.
+  for (let i = sessionStorage.length - 1; i >= 0; i--) {
+    const key = sessionStorage.key(i);
+    if (key && (key.startsWith("neoops-page:") || key === "neoops-org")) {
+      sessionStorage.removeItem(key);
+    }
+  }
 }
 
 let refreshing: Promise<string | null> | null = null;
@@ -351,8 +358,23 @@ export const BookingService = {
     data: PaymentFields,
     receipt?: File | null,
   ) => postPayment(`/inventory/bookings/${id}/record_payment/`, data, receipt),
-  getAll: (params?: any) => api.get("/inventory/bookings/", { params }),
+  getAll: (params?: any, signal?: AbortSignal) =>
+    api.get("/inventory/bookings/", { params, signal }),
   get: (id: number | string) => api.get(`/inventory/bookings/${id}/`),
+  // Store request steps (backend/inventory/store_flow.py).
+  accept: (id: number, note = "") =>
+    api.post(`/inventory/bookings/${id}/accept/`, { note }),
+  decline: (id: number, reason: string) =>
+    api.post(`/inventory/bookings/${id}/decline/`, { reason }),
+  cancelBooking: (id: number, reason: string) =>
+    api.post(`/inventory/bookings/${id}/cancel-booking/`, { reason }),
+  moreTime: (id: number) => api.post(`/inventory/bookings/${id}/more-time/`),
+  release: (id: number) => api.post(`/inventory/bookings/${id}/release/`),
+  settle: (id: number, costs: { label: string; amount: string }[]) =>
+    api.post(`/inventory/bookings/${id}/settle/`, { costs }),
+  refundPaid: (id: number) =>
+    api.post(`/inventory/bookings/${id}/refund-paid/`),
+  whatsapp: (id: number) => api.get(`/inventory/bookings/${id}/whatsapp/`),
   create: (data: any) => api.post("/inventory/bookings/", data),
   update: (id: number | string, data: any) =>
     api.put(`/inventory/bookings/${id}/`, data),
@@ -381,11 +403,11 @@ export const ValidationService = {
       url: `/inventory/validation/bookings/${id}/`,
     }),
   /** Open bookings a scanned serial / bulk code belongs to. */
-  lookup: (code: string) =>
+  lookup: (code: string, booking?: number | string) =>
     api.request({
       method: "get",
       url: "/inventory/validation/lookup/",
-      params: { code },
+      params: { code, booking },
     }),
   assignUnit: (
     bookingId: number | string,
@@ -416,9 +438,12 @@ export const HandoverCheckService = {
 
 export const ClientService = {
   getAll: (params?: any) => api.get("/users/clients/", { params }),
-  create: (data: any) =>
+  history: (id: number | string) => api.get(`/users/clients/${id}/history/`),
+  /** allowDuplicate: add even if a client has the same phone or email. */
+  create: (data: any, allowDuplicate = false) =>
     api.post("/users/clients/", data, {
       headers: { "Content-Type": "multipart/form-data" },
+      params: allowDuplicate ? { allow_duplicate: 1 } : undefined,
     }),
   update: (id: number | string, data: any) =>
     api.patch(`/users/clients/${id}/`, data, {
@@ -438,6 +463,7 @@ export const VendorService = {
       headers: { "Content-Type": "multipart/form-data" },
     }),
   delete: (id: number | string) => api.delete(`/users/vendors/${id}/`),
+  history: (id: number | string) => api.get(`/users/vendors/${id}/history/`),
 };
 
 export const AuthService = {
@@ -454,6 +480,8 @@ export const AuthService = {
   triggerPasswordReset: (data: { email: string }) =>
     api.post("/users/password-reset/trigger/", data),
   setPasswordReset: (data: any) => api.post("/users/password-reset/set/", data),
+  acceptInvite: (data: { uid: string; token: string; new_password: string }) =>
+    api.post("/users/accept-invite/", data),
   getMe: () => api.get("/users/me/"),
   updateMe: (data: any) => api.patch("/users/me/", data),
   deleteMe: () => api.delete("/users/me/"),
@@ -540,6 +568,11 @@ export const InvoiceService = {
   generatePaymentLink: (id: number | string) =>
     api.post(`/payment/invoices/${id}/generate_payment_link/`),
   emptyTrash: () => api.delete("/payment/invoices/empty_trash/"),
+  restore: (id: number) => api.post(`/payment/invoices/${id}/restore/`),
+  creditNote: (id: number, data: { amount: string; reason: string }) =>
+    api.post(`/payment/invoices/${id}/credit_note/`, data),
+  creditNoteRefunded: (id: number, noteId: number) =>
+    api.post(`/payment/invoices/${id}/credit_note/${noteId}/refunded/`),
   parseUpload: (file: File) => {
     const formData = new FormData();
     formData.append("file", file);
@@ -552,6 +585,9 @@ export const InvoiceService = {
 export const QuotationService = {
   get: (id: number | string) => api.get(`/payment/quotations/${id}/`),
   getAll: (params?: any) => api.get("/payment/quotations/", { params }),
+  counts: () => api.get("/payment/quotations/counts/"),
+  mark: (id: number, status: string) =>
+    api.post(`/payment/quotations/${id}/mark/`, { status }),
   getNextNumber: () => api.get("/payment/quotations/next_number/"),
   create: (data: any) => api.post("/payment/quotations/", data),
   update: (id: number | string, data: any) =>
@@ -607,6 +643,11 @@ export const ExpenseService = {
     source_event?: number | string;
     source_expense?: number | string;
   }) => api.post("/events/expenses/duplicate/", data),
+  // A planned (copied) cost becomes a real one (issue 85).
+  confirm: (
+    id: number | string,
+    data: { amount?: string; date?: string } = {},
+  ) => api.post(`/events/expenses/${id}/confirm/`, data),
 };
 
 /** What the company owes: creditors, claims and repayments. */
@@ -669,6 +710,8 @@ export const GeneralExpenseService = {
     api.delete(`/payment/general-expenses/${id}/`),
   getStats: (params?: any) =>
     api.get("/payment/general-expenses/stats/", { params }),
+  byCategory: (params?: any) =>
+    api.get("/payment/general-expenses/by_category/", { params }),
 };
 
 export const ChecklistTaskService = {
@@ -867,10 +910,14 @@ export const ReportService = {
   get: (id: number | string) =>
     api.request({ method: "get", url: `/reports/annual/${id}/` }),
   unseen: () => api.request({ method: "get", url: "/reports/annual/unseen/" }),
+  refresh: (id: number) => api.post(`/reports/annual/${id}/refresh/`),
   markViewed: (body: { ids?: number[]; year?: number }) =>
     api.post("/reports/annual/mark_viewed/", body),
   pdf: (id: number | string) =>
     api.get(`/reports/annual/${id}/pdf/`, { responseType: "blob" }),
+  /** A report built from today's data, without waiting for 1 January. */
+  now: (params: { year: number; report_type: "financial" | "inventory" }) =>
+    api.get("/reports/annual/now/", { params, responseType: "blob" }),
   generate: (body: {
     year: number;
     organization?: number | string;

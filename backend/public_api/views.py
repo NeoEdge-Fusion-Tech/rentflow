@@ -5,12 +5,12 @@ from rest_framework.views import APIView
 from rest_framework.permissions import AllowAny
 from django.shortcuts import get_object_or_404
 from django.db import transaction
+from django.utils import timezone
 
 from inventory.models import Product, OrganizationBookingSettings, Booking, BookingItem
 from inventory.batching import booking_batch
 from inventory.pricing import hire_periods, hire_window, line_total
 from users.models import Organization, Client
-from payment.models import Quotation
 from notification.whatsapp import WhatsAppService
 from .serializers import (
     PublicProductSerializer,
@@ -83,7 +83,9 @@ class PublicProductListView(generics.ListAPIView):
             Product.objects.filter(
                 organization=org, is_active=True, available_for_rental=True
             )
-            .select_related("organization__currency", "category")
+            .select_related(
+                "organization__currency", "organization__booking_settings", "category"
+            )
             .prefetch_related("units")
         )
 
@@ -99,6 +101,51 @@ class PublicBookingSettingsView(generics.RetrieveAPIView):
             organization=org
         )
         return settings
+
+
+def _find_or_make_client(org, name, email, phone):
+    """The same customer coming back is matched by email, then phone."""
+    client = None
+    if email:
+        client = Client.objects.filter(organization=org, email__iexact=email).first()
+    if client is None and phone:
+        digits = "".join(c for c in phone if c.isdigit())[-10:]
+        if len(digits) >= 7:
+            client = Client.objects.filter(
+                organization=org, phone_number__endswith=digits
+            ).first()
+    if client is None:
+        parts = name.split()
+        return Client.objects.create(
+            organization=org,
+            email=email or None,
+            first_name=parts[0] if parts else "",
+            last_name=" ".join(parts[1:]),
+            business_name=name,
+            phone_number=phone,
+            client_type="individual",
+        )
+    changed = []
+    if not client.business_name:
+        client.business_name = name
+        changed.append("business_name")
+    if phone and not client.phone_number:
+        client.phone_number = phone
+        changed.append("phone_number")
+    if email and not client.email:
+        client.email = email
+        changed.append("email")
+    if changed:
+        client.save(update_fields=changed)
+    return client
+
+
+def _store_title(event_name, data, contact_name):
+    """A title the owner can recognise (S19): event name if given."""
+    name = event_name
+    kind = (data.get("event_type") or "").strip()
+    first = name or kind
+    return f"{first} for {contact_name}" if first else f"Store request: {contact_name}"
 
 
 class PublicBookingRequestView(APIView):
@@ -124,188 +171,117 @@ class PublicBookingRequestView(APIView):
             data=request.data, context={"booking_settings": booking_settings}
         )
 
-        if serializer.is_valid():
-            pay_now = serializer.validated_data.pop("pay_now", False)
-            return_url = safe_return_url(
-                serializer.validated_data.pop("return_url", "")
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        data = serializer.validated_data
+        # Paying comes later, after the owner says yes and the customer
+        # agrees (inventory/store_flow.py): never on the first step.
+        data.pop("pay_now", None)
+        data.pop("return_url", None)
+        email = (data.pop("email", "") or "").strip().lower()
+        event_name = (data.pop("event_name", "") or "").strip()
+        event_date = data.pop("event_date", None)
+        if event_date:
+            when_local = timezone.localtime(event_date, org.tzinfo)
+            line = f"Event date: {when_local:%a %d %b %Y, %I:%M %p}"
+            data["note_for_org"] = "\n".join(
+                p for p in [line, data.get("note_for_org") or ""] if p
             )
-            # Create or find client
-            email = serializer.validated_data.pop("email")
-            contact_name = serializer.validated_data.get("contact_name", "Public User")
-            phone = serializer.validated_data.get("contact_phone", "")
+        contact_name = (data.get("contact_name") or "").strip() or "Store customer"
+        phone = (data.get("contact_phone") or "").strip()
+        client = _find_or_make_client(org, contact_name, email, phone)
+        items_data = data.pop("items")
 
-            client, created = Client.objects.get_or_create(
-                email=email,
-                organization=org,
-                defaults={
-                    "first_name": contact_name.split()[0] if contact_name else "",
-                    "last_name": (
-                        " ".join(contact_name.split()[1:]) if contact_name else ""
-                    ),
-                    "business_name": contact_name,
-                    "phone_number": phone,
-                    "client_type": "individual",
-                },
+        # The hire runs from setup to set down unless the customer gave
+        # pickup and return times: either way the booking has real dates, so
+        # its items can be held once the owner accepts (S13).
+        data["pickup_date"] = data.get("pickup_date") or data.get("setup_date")
+        data["return_date"] = data.get("return_date") or data.get("set_down_date")
+
+        from inventory.models import ProductUnit, BookingItemUnit
+        from inventory import store_flow
+
+        booking = Booking.objects.create(
+            organization=org,
+            client=client,
+            status="request",
+            source="store",
+            public_token=store_flow.new_token(),
+            booking_title=_store_title(event_name, data, contact_name),
+            **data,
+        )
+
+        total_amount = Decimal("0")
+        for item in items_data:
+            unit = get_object_or_404(
+                ProductUnit, pk=item["product_unit_id"], product__organization=org
             )
-
-            if not created:
-                # Update client details if it already exists
-                updated = False
-                if contact_name and not client.business_name:
-                    client.business_name = contact_name
-                    client.first_name = contact_name.split()[0]
-                    client.last_name = " ".join(contact_name.split()[1:])
-                    updated = True
-                if phone and not client.phone_number:
-                    client.phone_number = phone
-                    updated = True
-                if updated:
-                    client.save(
-                        update_fields=[
-                            "business_name",
-                            "first_name",
-                            "last_name",
-                            "phone_number",
-                        ]
-                    )
-
-            items_data = serializer.validated_data.pop("items")
-
-            # Create booking
-            booking = Booking.objects.create(
-                organization=org,
-                client=client,
-                status="request",
-                booking_title=f"Rental Request - {contact_name}",
-                **serializer.validated_data,
+            qty = item["quantity_booked"]
+            price_unit = unit.unit or ""
+            periods = (
+                hire_periods(price_unit, *hire_window(booking)) if price_unit else 1
             )
-
-            # Create booking items
-            total_amount = 0
-            for item in items_data:
-                from inventory.models import ProductUnit, BookingItemUnit
-
-                unit = get_object_or_404(
-                    ProductUnit, pk=item["product_unit_id"], product__organization=org
-                )
-                qty = item["quantity_booked"]
-                product = unit.product
-                unit_price = unit.rental_price
-                # Rate x quantity x hire length (inventory/pricing.py).
-                price_unit = unit.unit or ""
-                periods = (
-                    hire_periods(price_unit, *hire_window(booking)) if price_unit else 1
-                )
-                total_price = line_total(unit_price, qty, periods)
-
-                booking_item = BookingItem.objects.create(
-                    booking=booking,
-                    product=product,
-                    organization=org,
-                    quantity_booked=qty,
-                    unit_price=unit_price,
-                    price_unit=price_unit,
-                    periods=periods,
-                    total_price=total_price,
-                )
-
-                BookingItemUnit.objects.create(
-                    booking_item=booking_item,
-                    product_unit=unit,
-                    quantity_picked_up=0,
-                    quantity_returned_good=0,
-                    quantity_returned_damaged=0,
-                )
-                total_amount += total_price
-
-            from inventory.booking_accessories import sync_accessory_items
-
-            # Products that go out with the requested ones get their own
-            # lines; charged ones add to the total.
-            if sync_accessory_items(booking):
-                total_amount = sum(
-                    (i.total_price for i in booking.items.all()), Decimal("0")
-                )
-            booking.total_amount = total_amount
-            booking.save()
-
-            # Create Draft Quotation
-            Quotation.objects.create(
-                organization=org,
-                client=client,
+            total_price = line_total(unit.rental_price, qty, periods)
+            booking_item = BookingItem.objects.create(
                 booking=booking,
-                status="draft",
-                title=f"Quotation for {booking.booking_title or 'Booking Request'}",
-                subtotal=total_amount,
-                total_amount=total_amount,
+                product=unit.product,
+                organization=org,
+                quantity_booked=qty,
+                unit_price=unit.rental_price,
+                price_unit=price_unit,
+                periods=periods,
+                total_price=total_price,
             )
+            # The unit carries the quantity too: the invoice bills from it
+            # (10 plates, not 1: S12).
+            BookingItemUnit.objects.create(
+                booking_item=booking_item,
+                product_unit=unit,
+                organization=org,
+                quantity=qty,
+            )
+            total_amount += total_price
 
-            # Send WhatsApp alert to organization
-            if org.phone_number:
-                WhatsAppService.send_template(
-                    to_phone_number=org.phone_number,
-                    template_name="new_booking_alert",
-                    language_code="en",
-                    components=[
-                        {
-                            "type": "body",
-                            "parameters": [
-                                {"type": "text", "text": contact_name},
-                                {"type": "text", "text": str(booking.booking_id)},
-                            ],
-                        }
-                    ],
-                )
+        from inventory.booking_accessories import sync_accessory_items
 
-            if (
-                pay_now
-                and booking_settings.online_payments_enabled
-                and booking.total_amount > 0
-            ):
-                amount = deposit_amount(
-                    booking.total_amount, booking_settings.deposit_percent
-                )
-                try:
-                    auth_url, reference = start_payment(
-                        booking, email, amount, return_url
-                    )
-                except Exception as e:
-                    # Keep the request; the guest can still be contacted.
-                    logger.error(
-                        f"Paystack init failed for booking {booking.booking_id}: {e}"
-                    )
-                    send_booking_email(booking, paid=False, request=request)
-                    return Response(
-                        {
-                            "message": "Your request was sent, but online payment "
-                            "couldn't start. The vendor will contact you.",
-                            "booking_id": booking.booking_id,
-                            "payment_error": str(e),
-                            "confirmation": confirmation_payload(booking, request),
-                        },
-                        status=status.HTTP_201_CREATED,
-                    )
-                return Response(
+        if sync_accessory_items(booking):
+            total_amount = sum(
+                (i.total_price for i in booking.items.all()), Decimal("0")
+            )
+        booking.total_amount = total_amount
+        booking.save()
+
+        # Alerts the owner (bell + email) and emails the customer their link.
+        store_flow.start_request(booking)
+
+        if org.phone_number:
+            WhatsAppService.send_template(
+                to_phone_number=org.phone_number,
+                template_name="new_booking_alert",
+                language_code="en",
+                components=[
                     {
-                        "message": "Redirecting to payment.",
-                        "booking_id": booking.booking_id,
-                        "authorization_url": auth_url,
-                        "reference": reference,
-                        "amount": str(amount),
-                    },
-                    status=status.HTTP_201_CREATED,
-                )
-
-            send_booking_email(booking, paid=False, request=request)
-            return Response(
-                {
-                    "message": "Booking request submitted successfully.",
-                    "booking_id": booking.booking_id,
-                    "confirmation": confirmation_payload(booking, request),
-                },
-                status=status.HTTP_201_CREATED,
+                        "type": "body",
+                        "parameters": [
+                            {"type": "text", "text": contact_name},
+                            {"type": "text", "text": str(booking.booking_id)},
+                        ],
+                    }
+                ],
             )
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(
+            {
+                "message": "Booking request sent.",
+                "booking_id": booking.booking_id,
+                "reply_by": booking.respond_by,
+                "reply_by_text": store_flow.when(booking, booking.respond_by),
+                "emailed": bool(email),
+                # Only the customer's own email gets the private link; it is
+                # never shown on screen.
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class PublicPaymentVerifyView(APIView):

@@ -1,5 +1,12 @@
 import React, { useEffect, useState } from "react";
 import {
+  CacheAge,
+  ListLoading,
+  LoadFailed,
+  readPageCache,
+  writePageCache,
+} from "../components/Loading";
+import {
   TrendingUp,
   TrendingDown,
   Package,
@@ -34,6 +41,7 @@ import { RevenueDisplay } from "../components/RevenueDisplay";
 import { AnnualReportsBanner } from "../components/AnnualReportsBanner";
 import { useNotification } from "../context/NotificationContext";
 import { Link } from "react-router-dom";
+import { canSeeMoney } from "../context/usePermissions";
 import { isProfileAllowed } from "../config/marketplaceAccess";
 
 type PlPreset =
@@ -125,7 +133,14 @@ export function Dashboard() {
   const [currencySymbol, setCurrencySymbol] = useState(
     localStorage.getItem("currencySymbol") || "$",
   );
-  const [isLoading, setIsLoading] = useState(true);
+  // Coming back: last figures at once (with their age), then updated.
+  const cachedDashboard = readPageCache<any>("dashboard");
+  const [isLoading, setIsLoading] = useState(!cachedDashboard);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [savedAt, setSavedAt] = useState<number | null>(
+    cachedDashboard?.savedAt ?? null,
+  );
+  const [refreshing, setRefreshing] = useState(false);
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [bookingSettings, setBookingSettings] = useState<any>(null);
 
@@ -144,7 +159,9 @@ export function Dashboard() {
   const [plStats, setPlStats] = useState<any>(null);
   const [plMonthly, setPlMonthly] = useState<any[]>([]);
   const [plLoading, setPlLoading] = useState(false);
-  const showPl = !isAdmin && currentUser?.role !== "staff";
+  // Revenue and profit follow the role's Reports permission (the server
+  // refuses this data to roles without it, e.g. Operations).
+  const showPl = !isAdmin && canSeeMoney(currentUser);
 
   const formatCurrency = (amount: number | string, overrideSymbol?: string) => {
     // If a currency symbol is not provided, we try to grab it from local state if available.
@@ -152,9 +169,6 @@ export function Dashboard() {
     let sym = overrideSymbol || "";
     try {
       sym = sym || currencySymbol || "";
-    } catch (e) {}
-    try {
-      sym = sym || defaultCurrencySymbol || "";
     } catch (e) {}
 
     const isRWF =
@@ -166,6 +180,14 @@ export function Dashboard() {
   };
 
   useEffect(() => {
+    if (cachedDashboard) {
+      const c = cachedDashboard.data;
+      setCurrentUser(c.user);
+      setIsAdmin(Boolean(c.user?.is_superuser));
+      setStats(c.stats);
+      if (c.currencySymbol) setCurrencySymbol(c.currencySymbol);
+      if (c.bookingSettings) setBookingSettings(c.bookingSettings);
+    }
     fetchUserAndStats();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -216,8 +238,13 @@ export function Dashboard() {
   }, [plYear, showPl, currencySymbol]);
 
   const fetchUserAndStats = async () => {
-    setIsLoading(true);
+    if (!savedAt) setIsLoading(true);
+    setRefreshing(true);
+    setLoadFailed(false);
     let user = null;
+    let gotStats: any = null;
+    let symbol = "";
+    let gotSettings: any = null;
     try {
       const res = await AuthService.getMe();
       user = res.data;
@@ -231,6 +258,8 @@ export function Dashboard() {
       try {
         const response = await StatsService.getSuperAdminStats();
         setStats(response.data);
+        gotStats = response.data;
+        symbol = response.data.currency_symbol || "";
         if (response.data.currency_symbol) {
           setCurrencySymbol(response.data.currency_symbol);
         }
@@ -242,12 +271,15 @@ export function Dashboard() {
       try {
         const tenantResponse = await StatsService.getTenantStats();
         setStats(tenantResponse.data);
+        gotStats = tenantResponse.data;
+        symbol = tenantResponse.data.currency_symbol || "";
         if (tenantResponse.data.currency_symbol) {
           setCurrencySymbol(tenantResponse.data.currency_symbol);
         }
         try {
           const settingsRes = await api.get("/inventory/booking-settings/");
           setBookingSettings(settingsRes.data);
+          gotSettings = settingsRes.data;
         } catch (se) {
           console.error("Failed fetching booking settings", se);
         }
@@ -255,14 +287,32 @@ export function Dashboard() {
         console.error("Failed fetching tenant stats", tenantError);
       }
     }
+    if (gotStats) {
+      writePageCache("dashboard", {
+        user,
+        stats: gotStats,
+        currencySymbol: symbol,
+        bookingSettings: gotSettings,
+      });
+      setSavedAt(null);
+    } else if (!savedAt) {
+      setLoadFailed(true);
+    }
+    setRefreshing(false);
     setIsLoading(false);
   };
 
+  if (loadFailed && !stats) {
+    return <LoadFailed what="dashboard" onRetry={fetchUserAndStats} />;
+  }
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center p-12 text-[var(--text-muted)]">
-        Loading dashboard metrics...
-      </div>
+      <ListLoading
+        what="dashboard"
+        rows={3}
+        rowClassName="h-28"
+        onRetry={fetchUserAndStats}
+      />
     );
   }
 
@@ -275,6 +325,7 @@ export function Dashboard() {
           <h1 className="text-2xl font-bold text-[var(--text-main)]">
             Dashboard Overview
           </h1>
+          <CacheAge savedAt={savedAt} refreshing={refreshing} />
           <p className="text-[var(--text-muted)]">
             Welcome back, here's what's happening today.
           </p>
@@ -417,6 +468,68 @@ export function Dashboard() {
           </>
         )}
       </div>
+
+      {/* Today's work: no money in it, so every role sees it. */}
+      {!isAdmin && stats?.today && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {[
+            {
+              label: "Going out today",
+              value: stats.today.pickups_today,
+              icon: ArrowUpRight,
+              to: "/bookings",
+            },
+            {
+              label: "Coming back today",
+              value: stats.today.returns_today,
+              icon: ArrowDownRight,
+              to: "/bookings",
+            },
+            {
+              label: "Late returns",
+              value: stats.today.late_returns,
+              icon: AlertCircle,
+              to: "/validation",
+              alert: stats.today.late_returns > 0,
+            },
+            {
+              label: "Requests waiting",
+              value: stats.today.requests_waiting,
+              icon: Clock,
+              to: "/bookings",
+              alert: stats.today.requests_waiting > 0,
+            },
+          ].map(({ label, value, icon: Icon, to, alert }) => (
+            <Link
+              key={label}
+              to={to}
+              className={`min-w-0 flex items-center gap-3 p-4 rounded-2xl border transition-colors ${
+                alert
+                  ? "bg-amber-500/10 border-amber-500/30 hover:bg-amber-500/15"
+                  : "bg-[var(--bg-surface)] border-[var(--border-soft)] hover:border-brand-primary/40"
+              }`}
+            >
+              <span
+                className={`shrink-0 w-10 h-10 rounded-xl flex items-center justify-center ${
+                  alert
+                    ? "bg-amber-500/20 text-amber-600"
+                    : "bg-brand-primary/10 text-brand-primary"
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-2xl font-black text-[var(--text-main)] leading-none">
+                  {value ?? 0}
+                </span>
+                <span className="block text-xs font-bold text-[var(--text-muted)] mt-1 truncate">
+                  {label}
+                </span>
+              </span>
+            </Link>
+          ))}
+        </div>
+      )}
 
       {/* Profit & Loss */}
       {showPl && (
@@ -655,10 +768,11 @@ export function Dashboard() {
         <div className="lg:col-span-2 bg-[var(--bg-surface)] p-6 rounded-2xl border border-[var(--border-soft)] shadow-sm transition-all duration-300">
           <div className="flex items-center justify-between mb-6">
             <h3 className="font-bold text-[var(--text-main)]">Bookings</h3>
-            <select className="text-sm border border-[var(--border-soft)] rounded-lg bg-[var(--bg-app)] text-[var(--text-main)] px-2 py-1 outline-none">
-              <option>Last 7 days</option>
-              <option>Last 30 days</option>
-            </select>
+            {/* The chart always covers six months: say so, rather than
+                offer choices that did nothing (issue 65). */}
+            <span className="text-xs font-medium text-[var(--text-muted)]">
+              Last 6 months
+            </span>
           </div>
           <div className="h-64 sm:h-80 w-full">
             <ResponsiveContainer width="100%" height="100%">
@@ -799,9 +913,12 @@ export function Dashboard() {
               </div>
             )}
           </div>
-          <button className="w-full mt-8 py-2 text-sm font-medium text-brand-primary hover:bg-brand-primary/5 rounded-xl transition-colors">
-            {isAdmin ? "View All Tenants" : "View All Activity"}
-          </button>
+          <Link
+            to={isAdmin ? "/superadmin/organizations" : "/bookings"}
+            className="block text-center w-full mt-8 py-2 text-sm font-medium text-brand-primary hover:bg-brand-primary/5 rounded-xl transition-colors"
+          >
+            {isAdmin ? "View All Tenants" : "View all bookings"}
+          </Link>
         </div>
       </div>
     </div>

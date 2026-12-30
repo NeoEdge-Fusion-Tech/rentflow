@@ -14,6 +14,7 @@ import {
   ArrowRightCircle,
   Copy,
   Eye,
+  Check,
 } from "lucide-react";
 import { cn } from "@/src/utils";
 import { useNotification } from "../context/NotificationContext";
@@ -35,6 +36,8 @@ export function Quotations() {
     total: 0,
     draft: 0,
     sent: 0,
+    accepted: 0,
+    rejected: 0,
     converted: 0,
   });
   const [isLoading, setIsLoading] = useState(true);
@@ -87,19 +90,20 @@ export function Quotations() {
       const res = await QuotationService.getAll(params);
       const data = res.data.results || res.data;
       setQuotations(data);
-      if (
-        activeTab === "All" &&
-        !searchQuery &&
-        !dateFilter.from &&
-        !dateFilter.to
-      ) {
-        setQuotationStats({
-          total: data.length,
-          draft: data.filter((q: any) => q.status === "draft").length,
-          sent: data.filter((q: any) => q.status === "sent").length,
-          converted: data.filter((q: any) => q.status === "converted").length,
-        });
-      }
+      // Counted on the server across every status, whichever tab is open
+      // (issue 94).
+      QuotationService.counts()
+        .then((c) =>
+          setQuotationStats({
+            total: c.data.total || 0,
+            draft: c.data.draft || 0,
+            sent: c.data.sent || 0,
+            accepted: c.data.accepted || 0,
+            rejected: c.data.rejected || 0,
+            converted: c.data.converted || 0,
+          }),
+        )
+        .catch(() => {});
       setCurrentPage(1);
     } catch (err) {
       console.error("Failed to fetch quotations", err);
@@ -169,6 +173,22 @@ export function Quotations() {
         }
       },
     });
+  };
+
+  const handleMark = async (quotation: any, status: string) => {
+    try {
+      await QuotationService.mark(quotation.quotation_id, status);
+      showNotification(
+        `${quotation.quotation_number} marked ${status}.`,
+        "success",
+      );
+      fetchQuotations();
+    } catch (err: any) {
+      showNotification(
+        err.response?.data?.error || "Couldn't update the quote.",
+        "error",
+      );
+    }
   };
 
   const handleDelete = (id: number) => {
@@ -264,11 +284,21 @@ export function Quotations() {
       </div>
 
       {/* Stats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-4 mb-2">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mt-4 mb-2">
         {[
           { label: "Total", value: quotationStats.total, color: "slate" },
           { label: "Draft", value: quotationStats.draft, color: "amber" },
           { label: "Sent", value: quotationStats.sent, color: "blue" },
+          {
+            label: "Accepted",
+            value: quotationStats.accepted,
+            color: "indigo",
+          },
+          {
+            label: "Rejected",
+            value: quotationStats.rejected,
+            color: "rose",
+          },
           {
             label: "Converted",
             value: quotationStats.converted,
@@ -384,6 +414,12 @@ export function Quotations() {
                       >
                         {quotation.status}
                       </span>
+                      {quotation.is_expired &&
+                        quotation.status !== "expired" && (
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border bg-amber-50 text-amber-700 border-amber-200">
+                            Expired
+                          </span>
+                        )}
                     </div>
                     <h3 className="text-lg font-bold text-[var(--text-main)] mt-0.5">
                       {quotation.client_name || "No client"}
@@ -468,6 +504,32 @@ export function Quotations() {
                         icon: Download,
                         onClick: () => handleDownload(quotation),
                       },
+                      // Record what the client said (issue 75).
+                      ...(
+                        [
+                          [
+                            "sent",
+                            "Mark as sent",
+                            ["draft", "expired", "accepted", "rejected"],
+                          ],
+                          [
+                            "accepted",
+                            "Mark as accepted",
+                            ["draft", "sent", "expired", "rejected"],
+                          ],
+                          [
+                            "rejected",
+                            "Mark as rejected",
+                            ["draft", "sent", "expired", "accepted"],
+                          ],
+                        ] as [string, string, string[]][]
+                      )
+                        .filter(([, , from]) => from.includes(quotation.status))
+                        .map(([to, label]) => ({
+                          label,
+                          icon: Check,
+                          onClick: () => handleMark(quotation, to),
+                        })),
                       // Only drafts can be deleted (to trash); admins can
                       // permanently delete what's in the trash.
                       ...(quotation.status === "draft" ||

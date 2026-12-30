@@ -12,6 +12,16 @@ class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         return Notification.objects.filter(user=self.request.user)
 
+    def list(self, request, *args, **kwargs):
+        # Late items and overdue invoices land in the bell (issue 78).
+        from .alerts import maybe_send_due_alerts
+
+        try:
+            maybe_send_due_alerts(getattr(request.user, "organization", None))
+        except Exception:
+            pass
+        return super().list(request, *args, **kwargs)
+
     @action(detail=True, methods=["post", "patch"])
     def mark_read(self, request, pk=None):
         notification = self.get_object()

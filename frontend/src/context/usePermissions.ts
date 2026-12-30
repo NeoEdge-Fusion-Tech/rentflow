@@ -59,3 +59,69 @@ export function isValidatorOnly(currentUser?: any): boolean {
     .map(([module]) => module);
   return granted.length === 1 && granted[0] === "validator_app";
 }
+
+/**
+ * Which permission module each app page needs (read). The server checks the
+ * same modules on every request (backend/users/roles.py); this keeps the
+ * menu and the pages in step, and shows the 403 page instead of a page
+ * whose data would be refused anyway. First match wins.
+ */
+export const PAGE_MODULES: [prefix: string, module: string][] = [
+  ["/analytics", "reports"],
+  ["/reports", "reports"],
+  ["/inventory", "inventory"],
+  ["/clients", "clients"],
+  ["/vendors", "vendors"],
+  ["/bookings", "bookings"],
+  ["/invoices", "invoices"],
+  ["/quotations", "quotations"],
+  ["/events", "projects"],
+  ["/feedback-forms", "projects"],
+  ["/task-checklist", "projects"],
+  ["/general-expenses", "expenses"],
+  ["/payables", "payments"],
+  ["/payments", "payments"],
+  ["/rental-settings", "settings"],
+];
+
+/** The app's own pages (signed in). Anything else is a 404. */
+export const APP_PAGE_PREFIXES = [
+  "/dashboard",
+  "/scanner",
+  "/settings",
+  "/support",
+  "/validation",
+  "/superadmin",
+  ...PAGE_MODULES.map(([prefix]) => prefix),
+];
+
+const matchesPrefix = (path: string, prefix: string) =>
+  path === prefix || path.startsWith(`${prefix}/`);
+
+export const isAppPage = (path: string) =>
+  APP_PAGE_PREFIXES.some((prefix) => matchesPrefix(path, prefix));
+
+export function pageModule(path: string): string | undefined {
+  return PAGE_MODULES.find(([prefix]) => matchesPrefix(path, prefix))?.[1];
+}
+
+/** May this user open this page? Pages without a module are open to all
+ * members; Settings needs Settings or Team. */
+export function canOpenPage(currentUser: any, path: string): boolean {
+  if (!currentUser) return true; // still loading: the server decides
+  if (currentUser.is_superuser || currentUser.role === "admin") return true;
+  const perms = currentUser.active_role_permissions || {};
+  const can = (module: string) =>
+    (perms._all || []).includes("read") || allows(perms[module], "read");
+  if (matchesPrefix(path, "/settings")) return can("settings") || can("team");
+  const module = pageModule(path);
+  return module ? can(module) : true;
+}
+
+/** May this user see money totals (revenue, profit, Cash collected)? */
+export function canSeeMoney(currentUser: any): boolean {
+  if (!currentUser) return false;
+  if (currentUser.is_superuser || currentUser.role === "admin") return true;
+  const perms = currentUser.active_role_permissions || {};
+  return (perms._all || []).includes("read") || allows(perms.reports, "read");
+}

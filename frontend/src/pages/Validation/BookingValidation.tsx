@@ -116,9 +116,22 @@ export function BookingValidation() {
   /** Scan inside this booking: find the unit here, or say where it is. */
   const findInBooking = async (code: string) => {
     const c = code.trim().toLowerCase();
-    const hit = allUnits(booking).find(
+    let hit = allUnits(booking).find(
       (x: any) => (x.unit.serial_number || "").toLowerCase() === c,
     );
+    if (!hit && c.length >= 2) {
+      // Typed a name: match it within this booking only.
+      const named = allUnits(booking).filter(
+        (x: any) =>
+          (x.unit.can_check_out || x.unit.can_check_in) &&
+          [x.item.product_name, x.unit.unit_name, x.unit.serial_number].some(
+            (v: string) => (v || "").toLowerCase().includes(c),
+          ),
+      );
+      if (named.length === 1) hit = named[0];
+      else if (named.length > 1)
+        return `${named.length} items here match “${code}”. Tap the one you mean in the list below.`;
+    }
     if (hit) {
       const mode = onlyMode(hit.unit);
       if (!hit.unit.can_check_out && !hit.unit.can_check_in)
@@ -130,6 +143,8 @@ export function BookingValidation() {
     }
     try {
       const res = await ValidationService.lookup(code);
+      if (!res.data.matches)
+        return `Nothing on this booking matches “${code}”.`;
       const other = res.data.matches[0];
       if (other && res.data.matches.length === 1) {
         if (
@@ -842,7 +857,11 @@ function HandoverSheet({
 
   const [qty, setQty] = useState(remaining);
   const [damaged, setDamaged] = useState(0);
-  const [condition, setCondition] = useState<"good" | "damaged">("good");
+  // Pieces that never came back: they leave the stock (issue 83).
+  const [lost, setLost] = useState(0);
+  const [condition, setCondition] = useState<"good" | "damaged" | "lost">(
+    "good",
+  );
   const [prompt, setPrompt] = useState<ChecklistPrompt | null>(null);
   const [payload, setPayload] = useState<any>(null);
   const [busy, setBusy] = useState(false);
@@ -890,8 +909,9 @@ function HandoverSheet({
     if (isIn && comment.trim()) body.checklist_note = comment.trim();
     if (isBulk) {
       if (isIn) {
-        body.qty_good = qty - damaged;
+        body.qty_good = qty - damaged - lost;
         body.qty_damaged = damaged;
+        body.qty_lost = lost;
       } else {
         body.quantity = qty;
       }
@@ -999,12 +1019,12 @@ function HandoverSheet({
                     <input
                       type="number"
                       min={0}
-                      max={qty}
+                      max={qty - lost}
                       value={damaged}
                       onChange={(e) =>
                         setDamaged(
                           Math.min(
-                            qty,
+                            qty - lost,
                             Math.max(0, parseInt(e.target.value) || 0),
                           ),
                         )
@@ -1013,12 +1033,40 @@ function HandoverSheet({
                     />
                   </label>
                 )}
+                {isIn && (
+                  <label className="space-y-1.5 col-span-2">
+                    <span className="block text-xs font-bold text-[var(--text-muted)] uppercase tracking-widest">
+                      Lost (not coming back)
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={qty - damaged}
+                      value={lost}
+                      onChange={(e) =>
+                        setLost(
+                          Math.min(
+                            qty - damaged,
+                            Math.max(0, parseInt(e.target.value) || 0),
+                          ),
+                        )
+                      }
+                      className="w-full h-12 px-3 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl text-sm font-bold text-[var(--text-main)] outline-none focus:border-brand-primary"
+                    />
+                    {lost > 0 && (
+                      <span className="block text-[11px] text-[var(--text-muted)]">
+                        {lost} will come off your stock, and the booking will
+                        show as incomplete with the replacement cost noted.
+                      </span>
+                    )}
+                  </label>
+                )}
               </div>
             )}
 
             {!isBulk && isIn && (
-              <div className="grid grid-cols-2 gap-2">
-                {(["good", "damaged"] as const).map((c) => (
+              <div className="grid grid-cols-3 gap-2">
+                {(["good", "damaged", "lost"] as const).map((c) => (
                   <button
                     key={c}
                     type="button"
@@ -1028,14 +1076,26 @@ function HandoverSheet({
                       condition === c
                         ? c === "good"
                           ? "border-emerald-500 bg-emerald-500/10 text-emerald-600"
-                          : "border-rose-500 bg-rose-500/10 text-rose-600"
+                          : c === "damaged"
+                            ? "border-rose-500 bg-rose-500/10 text-rose-600"
+                            : "border-slate-500 bg-slate-500/10 text-[var(--text-main)]"
                         : "border-[var(--border-soft)] text-[var(--text-muted)]",
                     )}
                   >
-                    {c === "good" ? "Good condition" : "Damaged"}
+                    {c === "good"
+                      ? "Good condition"
+                      : c === "damaged"
+                        ? "Damaged"
+                        : "Lost"}
                   </button>
                 ))}
               </div>
+            )}
+            {!isBulk && isIn && condition === "lost" && (
+              <p className="text-xs text-[var(--text-muted)]">
+                It comes off your stock, and the booking shows as incomplete
+                with the replacement cost noted.
+              </p>
             )}
 
             {isIn && (

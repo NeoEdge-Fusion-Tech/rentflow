@@ -32,7 +32,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { cn, localToISO } from "@/src/utils";
 import { useNotification } from "../context/NotificationContext";
-import { ChecklistTaskService, EventService } from "../api";
+import { ChecklistTaskService, EventService, UserService } from "../api";
 
 const CHECKLIST_SECTIONS: {
   key: "pre_event" | "during_event" | "post_event";
@@ -90,7 +90,21 @@ export function TaskChecklistPanel({
     name: "",
     description: "",
     due_date: "",
+    assigned_to: "" as number | string,
   });
+  // People a task can be given to; empty if this user can't see the team.
+  const [team, setTeam] = useState<any[]>([]);
+  useEffect(() => {
+    UserService.getAll({ page_size: 200 })
+      .then((r) =>
+        setTeam(
+          (r.data.results || r.data).filter((u: any) => u.is_active !== false),
+        ),
+      )
+      .catch(() => setTeam([]));
+  }, []);
+  const personName = (u: any) =>
+    `${u.first_name || ""} ${u.last_name || ""}`.trim() || u.email;
   const [addingSubtaskFor, setAddingSubtaskFor] = useState<number | null>(null);
   const [newSubtaskName, setNewSubtaskName] = useState("");
   const [expandedTasks, setExpandedTasks] = useState<Record<number, boolean>>(
@@ -107,6 +121,7 @@ export function TaskChecklistPanel({
     name: "",
     description: "",
     due_date: "",
+    assigned_to: "" as number | string,
   });
   const [isSavingTaskEdit, setIsSavingTaskEdit] = useState(false);
   const [editingSubtaskId, setEditingSubtaskId] = useState<number | null>(null);
@@ -168,7 +183,12 @@ export function TaskChecklistPanel({
   };
 
   const openAddTask = (checklistType: string) => {
-    setNewTaskForm({ name: "", description: "", due_date: "" });
+    setNewTaskForm({
+      name: "",
+      description: "",
+      due_date: "",
+      assigned_to: "",
+    });
     setAddingTaskFor(checklistType);
   };
 
@@ -186,6 +206,9 @@ export function TaskChecklistPanel({
         name: newTaskForm.name,
         description: newTaskForm.description,
         due_date: localToISO(newTaskForm.due_date),
+        assigned_to: newTaskForm.assigned_to
+          ? Number(newTaskForm.assigned_to)
+          : null,
       });
       setAddingTaskFor(null);
       fetchTasks();
@@ -224,6 +247,7 @@ export function TaskChecklistPanel({
       name: task.name || "",
       description: task.description || "",
       due_date: toDatetimeLocal(task.due_date),
+      assigned_to: task.assigned_to ?? "",
     });
   };
 
@@ -239,6 +263,9 @@ export function TaskChecklistPanel({
         name: editTaskForm.name,
         description: editTaskForm.description,
         due_date: localToISO(editTaskForm.due_date),
+        assigned_to: editTaskForm.assigned_to
+          ? Number(editTaskForm.assigned_to)
+          : null,
       });
       setEditingTaskId(null);
       fetchTasks();
@@ -488,6 +515,25 @@ export function TaskChecklistPanel({
                               }
                               className="w-full h-8 px-2 bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-md outline-none text-xs text-[var(--text-main)]"
                             />
+                            {team.length > 0 && (
+                              <select
+                                value={editTaskForm.assigned_to}
+                                onChange={(e) =>
+                                  setEditTaskForm({
+                                    ...editTaskForm,
+                                    assigned_to: e.target.value,
+                                  })
+                                }
+                                className="w-full h-8 px-2 bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-md outline-none text-xs text-[var(--text-main)] cursor-pointer"
+                              >
+                                <option value="">Not given to anyone</option>
+                                {team.map((u) => (
+                                  <option key={u.id} value={u.id}>
+                                    {personName(u)}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                             <div className="flex gap-2">
                               <button
                                 onClick={() => setEditingTaskId(null)}
@@ -541,10 +587,27 @@ export function TaskChecklistPanel({
                                   {task.description}
                                 </p>
                               )}
-                              {task.due_date && (
-                                <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)] mt-1">
-                                  <Calendar className="w-3 h-3" />{" "}
-                                  {new Date(task.due_date).toLocaleString()}
+                              {(task.due_date || task.assigned_to_name) && (
+                                <div
+                                  className={cn(
+                                    "flex flex-wrap items-center gap-1 text-[10px] mt-1",
+                                    task.is_late
+                                      ? "text-rose-600 font-bold"
+                                      : "text-[var(--text-muted)]",
+                                  )}
+                                >
+                                  {task.due_date && (
+                                    <>
+                                      <Calendar className="w-3 h-3" />{" "}
+                                      {new Date(task.due_date).toLocaleString()}
+                                      {task.is_late && " · Late"}
+                                    </>
+                                  )}
+                                  {task.assigned_to_name && (
+                                    <span className="px-1.5 py-0.5 rounded bg-[var(--bg-app)] text-[var(--text-muted)] font-bold">
+                                      {task.assigned_to_name}
+                                    </span>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -769,6 +832,25 @@ export function TaskChecklistPanel({
                   }
                   className="w-full h-8 px-2 bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-md outline-none text-xs text-[var(--text-main)]"
                 />
+                {team.length > 0 && (
+                  <select
+                    value={newTaskForm.assigned_to}
+                    onChange={(e) =>
+                      setNewTaskForm({
+                        ...newTaskForm,
+                        assigned_to: e.target.value,
+                      })
+                    }
+                    className="w-full h-8 px-2 bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-md outline-none text-xs text-[var(--text-main)] cursor-pointer"
+                  >
+                    <option value="">Give it to someone (optional)</option>
+                    {team.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {personName(u)}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <div className="flex gap-2">
                   <button
                     onClick={() => setAddingTaskFor(null)}

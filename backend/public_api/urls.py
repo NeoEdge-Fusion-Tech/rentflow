@@ -8,6 +8,12 @@ from .views import (
     PublicPaymentVerifyView,
     PublicBookingDocumentView,
 )
+from .customer_booking import (
+    CustomerBookingActionView,
+    CustomerBookingFileView,
+    CustomerBookingView,
+    ResendLinkView,
+)
 from .client_auth import (
     ClientLoginView,
     ClientRegisterView,
@@ -16,6 +22,22 @@ from .client_auth import (
 )
 
 urlpatterns = [
+    path("b/<str:token>/", CustomerBookingView.as_view(), name="customer-booking"),
+    path(
+        "b/<str:token>/file/<str:kind>/",
+        CustomerBookingFileView.as_view(),
+        name="customer-booking-file",
+    ),
+    path(
+        "b/<str:token>/<str:action>/",
+        CustomerBookingActionView.as_view(),
+        name="customer-booking-action",
+    ),
+    path(
+        "organizations/<str:identifier>/resend-link/",
+        ResendLinkView.as_view(),
+        name="customer-resend-link",
+    ),
     path(
         "marketplace/products/",
         GlobalMarketplaceProductListView.as_view(),

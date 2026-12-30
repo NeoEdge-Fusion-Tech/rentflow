@@ -25,7 +25,8 @@ import {
   ChevronDown,
   MapPin,
 } from "lucide-react";
-import { cn } from "@/src/utils";
+import { apiErrorMessage, cn } from "@/src/utils";
+import { canSeeMoney } from "../context/usePermissions";
 import { QRCodeSVG, QRCodeCanvas } from "qrcode.react";
 import Barcode from "react-barcode";
 import { compressImage } from "../utils/compressImage";
@@ -131,9 +132,6 @@ export function Inventory() {
     let sym = overrideSymbol || "";
     try {
       sym = sym || currencySymbol || "";
-    } catch (e) {}
-    try {
-      sym = sym || defaultCurrencySymbol || "";
     } catch (e) {}
 
     const isRWF =
@@ -308,6 +306,7 @@ export function Inventory() {
     category_id: "",
     is_active: true,
     available_for_rental: false,
+    replacement_price: "" as string,
   });
 
   React.useEffect(() => {
@@ -323,11 +322,14 @@ export function Inventory() {
   // Company-profile fields still needed before products can be listed on
   // the marketplace (address, country, city, currency).
   const [profileMissing, setProfileMissing] = useState<string[]>([]);
+  // Stock value is a money total: only roles that may see Reports get it.
+  const [seesMoney, setSeesMoney] = useState(false);
   const refreshProfileMissing = () =>
     AuthService.getMe()
-      .then((res) =>
-        setProfileMissing(res.data.marketplace_profile_missing || []),
-      )
+      .then((res) => {
+        setProfileMissing(res.data.marketplace_profile_missing || []);
+        setSeesMoney(canSeeMoney(res.data));
+      })
       .catch(() => {});
   React.useEffect(() => {
     refreshProfileMissing();
@@ -373,6 +375,7 @@ export function Inventory() {
       category_id: product.category.toString(),
       is_active: product.is_active,
       available_for_rental: product.available_for_rental || false,
+      replacement_price: product.replacement_price ?? "",
       image: product.image || null,
     } as any);
     setUnits(
@@ -644,6 +647,10 @@ export function Inventory() {
         category: parseInt(newProduct.category_id),
         is_active: newProduct.is_active,
         available_for_rental: newProduct.available_for_rental,
+        replacement_price:
+          (newProduct as any).replacement_price === ""
+            ? null
+            : (newProduct as any).replacement_price,
         marketplace_tags: productTags,
         linked_accessories: linkedAccessories.map((l) => ({
           accessory: l.accessory,
@@ -832,10 +839,14 @@ export function Inventory() {
   };
 
   const handleDeleteProduct = async (id: number) => {
+    const p = products.find((x: any) => x.product_id === id);
+    const name = p?.name ? `“${p.name}”` : "this product";
+    const units = p?.units?.length || 0;
     showConfirm({
-      title: "Delete Product",
-      message:
-        "Are you sure you want to delete this product? This action cannot be undone.",
+      title: `Delete ${name}?`,
+      message: `Delete ${name}${
+        units ? ` and its ${units} item${units === 1 ? "" : "s"} in stock` : ""
+      }? A product that has been on a booking can't be deleted; mark it inactive instead. This can't be undone.`,
       type: "danger",
       confirmText: "Delete",
       onConfirm: async () => {
@@ -846,7 +857,10 @@ export function Inventory() {
           fetchProducts();
         } catch (e) {
           console.error(e);
-          showNotification("Failed to delete product.", "error");
+          showNotification(
+            apiErrorMessage(e, "Failed to delete product."),
+            "error",
+          );
         }
       },
     });
@@ -937,13 +951,11 @@ export function Inventory() {
       const params: any = { search: searchTerm };
       if (selectedCategoryFilter) params.category = selectedCategoryFilter;
       if (selectedTagFilter) params.marketplace_tag = selectedTagFilter;
-      if (selectedStatusFilter) {
-        if (selectedStatusFilter === "all") params.all = "true";
-        else if (selectedStatusFilter === "active") params.is_active = "True";
-        else if (selectedStatusFilter === "inactive") {
-          params.all = "true";
-          params.is_active = "False";
-        }
+      // "All Statuses" (empty) includes inactive products too (issue 42).
+      if (selectedStatusFilter === "active") params.is_active = "True";
+      else {
+        params.all = "true";
+        if (selectedStatusFilter === "inactive") params.is_active = "False";
       }
       const response = await ProductService.getAll(params);
       // DRF ModelViewSet returns { count, next, previous, results: [...] } when paginated
@@ -1113,26 +1125,28 @@ export function Inventory() {
               <Package size={24} />
             </div>
           </div>
-          <div className="bg-[var(--bg-surface)] p-6 rounded-2xl border border-[var(--border-soft)] shadow-sm flex items-center justify-between gap-3 min-w-0">
-            <div className="min-w-0">
-              <p className="text-sm font-medium text-[var(--text-muted)]">
-                Value of Displayed Stock (Cost)
-              </p>
-              <p className="text-xl xl:text-2xl font-bold text-[var(--text-main)] break-words">
-                <RevenueDisplay
-                  amount={`${currencySymbol}${formatCurrency(
-                    products.reduce(
-                      (acc, p) => acc + (parseFloat(p.total_cost_price) || 0),
-                      0,
-                    ),
-                  )}`}
-                />
-              </p>
+          {seesMoney && (
+            <div className="bg-[var(--bg-surface)] p-6 rounded-2xl border border-[var(--border-soft)] shadow-sm flex items-center justify-between gap-3 min-w-0">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-[var(--text-muted)]">
+                  Value of Displayed Stock (Cost)
+                </p>
+                <p className="text-xl xl:text-2xl font-bold text-[var(--text-main)] break-words">
+                  <RevenueDisplay
+                    amount={`${currencySymbol}${formatCurrency(
+                      products.reduce(
+                        (acc, p) => acc + (parseFloat(p.total_cost_price) || 0),
+                        0,
+                      ),
+                    )}`}
+                  />
+                </p>
+              </div>
+              <div className="p-3 shrink-0 bg-emerald-500/10 rounded-xl text-emerald-500">
+                <TrendingUp size={24} />
+              </div>
             </div>
-            <div className="p-3 shrink-0 bg-emerald-500/10 rounded-xl text-emerald-500">
-              <TrendingUp size={24} />
-            </div>
-          </div>
+          )}
           <div className="bg-[var(--bg-surface)] p-6 rounded-2xl border border-[var(--border-soft)] shadow-sm flex items-center justify-between gap-3 min-w-0">
             <div className="min-w-0">
               <p className="text-sm font-medium text-[var(--text-muted)]">
@@ -1284,7 +1298,7 @@ export function Inventory() {
                   <th className="px-4 sm:px-4 lg:px-5 py-4 text-[10px] sm:text-xs font-semibold text-[var(--text-muted)] uppercase tracking-wider">
                     Product
                   </th>
-                  <th className="hidden lg:table-cell px-4 lg:px-5 py-4 text-xs font-semibold text-[var(--text-muted)] uppercase tracking-wider">
+                  <th className="hidden 2xl:table-cell px-4 lg:px-5 py-4 text-xs font-semibold text-[var(--text-muted)] uppercase tracking-wider">
                     Category
                   </th>
                   <th className="px-2 sm:px-4 lg:px-5 py-4 text-[10px] sm:text-xs font-semibold text-[var(--text-muted)] uppercase tracking-wider text-center">
@@ -1375,8 +1389,11 @@ export function Inventory() {
                                 }
                               />
                               <div className="min-w-0">
-                                <p className="text-xs sm:text-sm font-semibold text-[var(--text-main)] truncate">
+                                <p className="text-xs sm:text-sm font-semibold text-[var(--text-main)] line-clamp-2 break-words">
                                   {product.name}
+                                </p>
+                                <p className="2xl:hidden text-[11px] text-[var(--text-muted)] truncate">
+                                  {product.category_name || "Uncategorized"}
                                 </p>
                                 <MarketplaceTagLine
                                   product={product}
@@ -1385,7 +1402,7 @@ export function Inventory() {
                               </div>
                             </div>
                           </td>
-                          <td className="hidden lg:table-cell px-4 lg:px-5 py-4">
+                          <td className="hidden 2xl:table-cell px-4 lg:px-5 py-4">
                             <span
                               className="inline-flex items-center gap-1.5 max-w-[11rem] px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap bg-[var(--bg-app)] text-[var(--text-muted)] border border-[var(--border-subtle)]"
                               title={product.category_name || "Uncategorized"}
@@ -2059,6 +2076,25 @@ export function Inventory() {
                   }
                   className="w-full bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl p-2.5 outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
                   placeholder="e.g. Sony A7III"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-[var(--text-muted)] mb-1">
+                  Replacement price, each (optional)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={(newProduct as any).replacement_price ?? ""}
+                  onChange={(e) =>
+                    setNewProduct({
+                      ...newProduct,
+                      replacement_price: e.target.value,
+                    } as any)
+                  }
+                  className="w-full bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl p-2.5 outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
+                  placeholder="What a customer pays if one is lost"
                 />
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

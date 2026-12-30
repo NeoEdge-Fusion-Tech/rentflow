@@ -24,6 +24,16 @@ class ClientLoginView(APIView):
     permission_classes = []
 
     def post(self, request, identifier):
+        # Customers follow each booking from its private link now; the
+        # password portal is closed.
+        return Response(
+            {
+                "error": "Customer accounts have closed. Each booking has its "
+                "own private link: use “Lost your booking link?” on the "
+                "store page to get yours by email."
+            },
+            status=status.HTTP_410_GONE,
+        )
         email = request.data.get("email")
         password = request.data.get("password")
 
@@ -83,7 +93,21 @@ class ClientRegisterView(APIView):
     authentication_classes = []
     permission_classes = []
 
+    # Closed: an account was made for any email without confirming it, and
+    # store requests attach to whichever client has that email, so anyone
+    # could register first and see someone else's bookings. Customers will
+    # follow their booking from a private link instead.
+    REGISTRATION_OPEN = False
+
     def post(self, request, identifier):
+        if not self.REGISTRATION_OPEN:
+            return Response(
+                {
+                    "error": "New accounts can't be made here. Your booking "
+                    "updates come by email, with a link to your booking."
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
         email = request.data.get("email")
         password = request.data.get("password")
         first_name = request.data.get("first_name", "")
@@ -124,7 +148,6 @@ class ClientRegisterView(APIView):
             first_name=first_name,
             last_name=last_name,
             client_type="individual",
-            created_by_id=1,  # Default system user or leave null if allowed
         )
         client.set_password(password)
         client.save()
@@ -167,6 +190,16 @@ class ClientBookingsView(APIView):
     permission_classes = []
 
     def get(self, request, identifier):
+        # Customers follow each booking from its private link now; the
+        # password portal is closed.
+        return Response(
+            {
+                "error": "Customer accounts have closed. Each booking has its "
+                "own private link: use “Lost your booking link?” on the "
+                "store page to get yours by email."
+            },
+            status=status.HTTP_410_GONE,
+        )
         payload = verify_client_token(request)
         if not payload:
             return Response(
@@ -198,6 +231,16 @@ class ClientQuotationsView(APIView):
     permission_classes = []
 
     def get(self, request, identifier):
+        # Customers follow each booking from its private link now; the
+        # password portal is closed.
+        return Response(
+            {
+                "error": "Customer accounts have closed. Each booking has its "
+                "own private link: use “Lost your booking link?” on the "
+                "store page to get yours by email."
+            },
+            status=status.HTTP_410_GONE,
+        )
         payload = verify_client_token(request)
         if not payload:
             return Response(

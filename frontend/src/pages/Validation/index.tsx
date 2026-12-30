@@ -117,6 +117,27 @@ export function Validation() {
     setLookup(null);
     try {
       const res = await ValidationService.lookup(code);
+      if (res.data.choices) {
+        // Typed a name: list what's due out or back that matches.
+        const { choices } = res.data;
+        if (choices.length === 1) {
+          const m = choices[0];
+          navigate(
+            unitLink(
+              m.booking_id,
+              m.booking_item_unit_id,
+              m.to_check_in > 0 && m.to_check_out === 0
+                ? "check_in"
+                : m.to_check_out > 0 && m.to_check_in === 0
+                  ? "check_out"
+                  : null,
+            ),
+          );
+          return null;
+        }
+        setLookup(res.data);
+        return null;
+      }
       const { matches } = res.data;
       if (matches.length === 1) {
         const m = matches[0];
@@ -238,11 +259,68 @@ export function Validation() {
       {scanning && (
         <ScanSheet
           title="Find the booking"
-          hint="Scan or type an item's code to open the booking it's going out on or coming back from."
+          hint="Scan an item's code, or type its code or name, to open the booking it's going out on or coming back from."
           onCode={findCode}
           onClose={() => setScanning(false)}
         >
-          {lookup && (
+          {lookup?.choices && (
+            <div className="space-y-2">
+              <p className="text-sm text-[var(--text-muted)]">
+                Due out or back, matching “{lookup.search}”:
+              </p>
+              {lookup.choices.map((m: any) => (
+                <button
+                  key={m.booking_item_unit_id}
+                  type="button"
+                  onClick={() =>
+                    navigate(
+                      unitLink(
+                        m.booking_id,
+                        m.booking_item_unit_id,
+                        m.to_check_in > 0 && m.to_check_out === 0
+                          ? "check_in"
+                          : m.to_check_out > 0 && m.to_check_in === 0
+                            ? "check_out"
+                            : null,
+                      ),
+                    )
+                  }
+                  className="w-full text-left p-3 rounded-2xl border border-[var(--border-soft)] hover:border-brand-primary/50 bg-[var(--bg-app)] flex items-center gap-3"
+                >
+                  {m.to_check_in > 0 ? (
+                    <ArrowDownToLine className="w-5 h-5 shrink-0 text-indigo-500" />
+                  ) : (
+                    <ArrowUpFromLine className="w-5 h-5 shrink-0 text-brand-primary" />
+                  )}
+                  <span className="flex-1 min-w-0">
+                    <span className="block font-bold text-sm text-[var(--text-main)] truncate">
+                      {m.unit_name || m.product_name}
+                      {m.serial_number && (
+                        <span className="text-[var(--text-muted)] font-medium">
+                          {" "}
+                          · {m.serial_number}
+                        </span>
+                      )}
+                    </span>
+                    <span className="block text-xs text-[var(--text-muted)]">
+                      {m.client_name} #{m.booking_id} ·{" "}
+                      {m.to_check_in > 0
+                        ? `${m.to_check_in} to check in`
+                        : `${m.to_check_out} to check out`}
+                      {m.days_late > 0 && (
+                        <span className="text-rose-500 font-bold">
+                          {" "}
+                          · {m.days_late} day{m.days_late === 1 ? "" : "s"} late
+                        </span>
+                      )}
+                    </span>
+                  </span>
+                  <ArrowRight className="w-4 h-4 text-[var(--text-muted)]" />
+                </button>
+              ))}
+            </div>
+          )}
+          {lookup?.matches && (
             <div className="space-y-2">
               <p className="text-sm text-[var(--text-main)]">
                 <span className="font-bold">{lookup.product_name}</span>{" "}
@@ -494,6 +572,12 @@ export function Validation() {
                           >
                             {phase.label}
                           </span>
+                          {b.days_late > 0 && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-500/10 text-rose-600">
+                              {b.days_late} day{b.days_late === 1 ? "" : "s"}{" "}
+                              late
+                            </span>
+                          )}
                           {b.has_open_issues &&
                             b.status !== "returned_incomplete" && (
                               <AlertTriangle className="w-4 h-4 text-rose-500" />

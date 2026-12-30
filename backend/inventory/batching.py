@@ -35,6 +35,35 @@ def defer_invoice_sync(booking_id):
     return True
 
 
+def _deleting():
+    if not hasattr(_state, "deleting"):
+        _state.deleting = set()
+    return _state.deleting
+
+
+def being_deleted(booking_id):
+    """True while this booking is being deleted.
+
+    Deleting a booking deletes its lines and units, and their signals would
+    rebuild the invoice lines on the invoice that the same delete is
+    removing. The new lines then point at a deleted invoice and the whole
+    delete fails (IntegrityError on payment_invoicelineitem.invoice_id).
+    """
+    return bool(booking_id) and booking_id in _deleting()
+
+
+def start_deleting(booking_id):
+    _deleting().add(booking_id)
+
+
+def done_deleting(booking_id):
+    _deleting().discard(booking_id)
+
+
+def clear_deleting():
+    _deleting().clear()
+
+
 @contextmanager
 def booking_batch():
     outer = _pending() is None

@@ -77,6 +77,11 @@ class ExpenseLineItem(FundedExpense):
     )
     name = models.CharField(max_length=255)
     amount = models.DecimalField(max_digits=20, decimal_places=2, default=0)
+    # A cost copied from another project (issue 85): last time's amount is
+    # shown here, but nothing is spent (amount 0) until someone confirms it.
+    planned_amount = models.DecimalField(
+        max_digits=20, decimal_places=2, null=True, blank=True
+    )
     description = models.TextField(blank=True, null=True)
     date = models.DateField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -154,6 +159,14 @@ class ChecklistTask(models.Model):
     name = models.CharField(max_length=255)
     description = models.TextField(blank=True, null=True)
     due_date = models.DateTimeField(blank=True, null=True)
+    # Who does it (issue 79).
+    assigned_to = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="assigned_checklist_tasks",
+    )
     is_done = models.BooleanField(default=False)
     position = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)

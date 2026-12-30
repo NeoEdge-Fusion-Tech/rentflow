@@ -28,9 +28,10 @@ import {
   FileBarChart2,
   Loader2,
   Package,
+  RefreshCw,
   Wallet,
 } from "lucide-react";
-import { ReportService } from "../api";
+import { AuthService, ReportService } from "../api";
 import { PdfViewerModal } from "../components/PdfViewerModal";
 import { useVisibility } from "../context/VisibilityContext";
 import { useNotification } from "../context/NotificationContext";
@@ -126,6 +127,15 @@ export function Reports() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<number | null>(null);
+  const [refreshing, setRefreshing] = useState<number | null>(null);
+  const [making, setMaking] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [isAdmin, setIsAdmin] = useState(false);
+  useEffect(() => {
+    AuthService.getMe()
+      .then((r) => setIsAdmin(r.data?.role === "admin" || r.data?.is_superuser))
+      .catch(() => {});
+  }, []);
   const { showNotification } = useNotification();
 
   const setFilter = (key: string, value: string) => {
@@ -162,13 +172,62 @@ export function Reports() {
     return () => {
       live = false;
     };
-  }, [year, type]);
+  }, [year, type, reloadKey]);
 
   const grouped = useMemo(() => {
     const m = new Map<number, ReportSummary[]>();
     for (const r of reports) m.set(r.year, [...(m.get(r.year) || []), r]);
     return [...m.entries()].sort((a, b) => b[0] - a[0]);
   }, [reports]);
+
+  // Admins can rebuild a year's reports from today's data (issue 35).
+  const onRefresh = async (y: number, id: number) => {
+    setRefreshing(y);
+    try {
+      const res = await ReportService.refresh(id);
+      showNotification(res.data?.message || "Reports rebuilt.", "success");
+      setReloadKey((k) => k + 1);
+    } catch (err: any) {
+      showNotification(
+        err.response?.data?.error || "Couldn't rebuild the reports.",
+        "error",
+      );
+    } finally {
+      setRefreshing(null);
+    }
+  };
+
+  // Build a report from today's data and download it (issue 33).
+  const onMakeNow = async (kind: "financial" | "inventory") => {
+    const y = Number(year) || new Date().getFullYear();
+    setMaking(kind);
+    try {
+      const res = await ReportService.now({ year: y, report_type: kind });
+      const url = URL.createObjectURL(
+        new Blob([res.data], { type: "application/pdf" }),
+      );
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${y}-${kind}-report-so-far.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      let msg = "Couldn't make the report.";
+      const data = err.response?.data;
+      if (data instanceof Blob) {
+        try {
+          msg = JSON.parse(await data.text()).error || msg;
+        } catch {
+          /* keep the default */
+        }
+      }
+      showNotification(msg, "error");
+    } finally {
+      setMaking(null);
+    }
+  };
 
   const onDownload = async (r: ReportSummary) => {
     setDownloading(r.id);
@@ -183,6 +242,9 @@ export function Reports() {
 
   const nextRun = new Date().getFullYear() + 1;
   const filtered = Boolean(year || type);
+  // With no reports at all, filters can't be why the list is empty: keep the
+  // "ready on 1 January" message (issue 36).
+  const hasAnyReports = years.length > 0;
 
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
@@ -194,8 +256,30 @@ export function Reports() {
           </h1>
           <p className="text-[var(--text-muted)] mt-1 text-sm">
             Year-end financial and inventory reports, produced automatically on
-            1 January for the year that just ended.
+            1 January for the year that just ended. Need one sooner? Make it now
+            from today's figures.
           </p>
+          <div className="flex flex-wrap gap-2 mt-3">
+            {(["financial", "inventory"] as const).map((k) => (
+              <button
+                key={k}
+                type="button"
+                disabled={making !== null}
+                onClick={() => onMakeNow(k)}
+                className="flex items-center gap-1.5 px-3 h-9 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface)] text-xs font-bold text-brand-primary disabled:opacity-50"
+              >
+                {making === k ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileBarChart2 className="w-3.5 h-3.5" />
+                )}
+                {k === "financial" ? "Financial" : "Inventory"} report{" "}
+                {year && Number(year) < new Date().getFullYear()
+                  ? `for ${year}`
+                  : "so far"}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <select
@@ -249,12 +333,12 @@ export function Reports() {
         <div className="rounded-2xl border border-dashed border-[var(--border-soft)] bg-[var(--bg-surface)] p-12 text-center">
           <CalendarDays className="w-10 h-10 mx-auto text-[var(--text-muted)]" />
           <h3 className="mt-4 font-bold text-[var(--text-main)]">
-            {filtered
+            {filtered && hasAnyReports
               ? "No reports match these filters"
               : "No annual reports yet"}
           </h3>
           <p className="mt-1 text-sm text-[var(--text-muted)] max-w-md mx-auto">
-            {filtered
+            {filtered && hasAnyReports
               ? "Try another year or report type."
               : `Your ${
                   nextRun - 1
@@ -264,9 +348,27 @@ export function Reports() {
       ) : (
         grouped.map(([y, items]) => (
           <section key={y} className="space-y-3">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
-              {y}
-            </h2>
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                {y}
+              </h2>
+              {isAdmin && items[0] && (
+                <button
+                  type="button"
+                  onClick={() => onRefresh(y, items[0].id)}
+                  disabled={refreshing === y}
+                  className="flex items-center gap-1.5 text-xs font-bold text-brand-primary disabled:opacity-50"
+                  title="Rebuild from today's data, e.g. after late costs were added"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${
+                      refreshing === y ? "animate-spin" : ""
+                    }`}
+                  />
+                  {refreshing === y ? "Rebuilding..." : "Refresh"}
+                </button>
+              )}
+            </div>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {items.map((r) => (
                 <ReportCard

@@ -8,6 +8,12 @@ from django.conf import settings
 from users.models import Organization, Client
 
 
+# Bookings that hold their items for their dates. A store request holds
+# nothing until the owner accepts it; declined, expired and cancelled ones
+# release theirs.
+HOLDING_STATUSES = ["accepted", "reserved", "confirmed", "picked_up"]
+
+
 class MarketplaceTag(models.Model):
     """Platform-wide tag managed by super admins. Products carry these so the
     event marketplace can filter on one shared vocabulary instead of every
@@ -92,6 +98,10 @@ class Product(models.Model):
     name = models.CharField(max_length=255)
     slug = models.SlugField(max_length=255)
     description = models.TextField(blank=True, null=True)
+    # What a lost item costs the customer (shown in the booking agreement).
+    replacement_price = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
     image = models.ImageField(upload_to="product_images/", null=True, blank=True)
     total_quantity = models.PositiveIntegerField(default=0)
     total_quantity_good_condition = models.PositiveIntegerField(default=0)
@@ -162,7 +172,7 @@ class Product(models.Model):
 
         q = Q(
             product=self,
-            booking__status__in=["pending", "booked", "confirmed", "picked_up"],
+            booking__status__in=HOLDING_STATUSES,
             booking__pickup_date__lte=end_date,
             booking__return_date__gte=start_date,
         )
@@ -198,12 +208,7 @@ class Product(models.Model):
 
         q = Q(
             product_unit__product=self,
-            booking_item__booking__status__in=[
-                "pending",
-                "booked",
-                "confirmed",
-                "picked_up",
-            ],
+            booking_item__booking__status__in=HOLDING_STATUSES,
             booking_item__booking__pickup_date__lte=end_date,
             booking_item__booking__return_date__gte=start_date,
         )
@@ -282,6 +287,8 @@ class ProductUnit(models.Model):
         ("rented", "Rented"),
         ("damaged", "Damaged"),
         ("maintenance", "Maintenance"),
+        # Marked lost at check-in: out of stock and out of the stock value.
+        ("lost", "Lost"),
     ]
     status = models.CharField(
         max_length=20, choices=status_choices, default="available"
@@ -376,9 +383,10 @@ class ProductUnit(models.Model):
             s = self.status
             self.quantity_available = 1 if s == "available" else 0
             self.quantity_rented = 1 if s == "rented" else 0
-            self.quantity_damaged = 1 if s == "damaged" else 0
-            # good = total condition minus damaged (1 or 0)
-            self.quantity_good = 0 if s == "damaged" else 1
+            # In maintenance it needs repair like a damaged one, and isn't
+            # rented (issue 40). Lost is gone from stock (issue 83).
+            self.quantity_damaged = 1 if s in ("damaged", "maintenance") else 0
+            self.quantity_good = 1 if s in ("available", "rented") else 0
 
     class Meta:
         constraints = [
@@ -453,8 +461,12 @@ class Booking(models.Model):
     contact_phone = models.CharField(max_length=50, blank=True, null=True)
     status_choices = [
         ("request", "Request"),
-        # Guest paid the deposit online; awaiting vendor confirmation.
-        ("booked", "Booked"),
+        # Store requests (inventory/store_flow.py): the owner said yes and
+        # the items are held while the customer agrees.
+        ("accepted", "Accepted"),
+        # The customer agreed: invoice issued, waiting for the deposit.
+        ("reserved", "Reserved"),
+        # "Booked": deposit paid, or an owner's own booking.
         ("confirmed", "Confirmed"),
         ("picked_up", "Picked Up"),
         # Final state once everything that went out has come back.
@@ -463,8 +475,56 @@ class Booking(models.Model):
         # damaged at check-in. Moves to "returned" once every flag is resolved.
         ("returned_incomplete", "Return Incomplete"),
         ("cancelled", "Cancelled"),
+        # Store requests that ended before they were booked.
+        ("declined", "Declined"),
+        ("expired", "Expired"),
     ]
     status = models.CharField(max_length=20, choices=status_choices, default="request")
+
+    # ---- Store booking flow (inventory/store_flow.py) ----
+    SOURCE_CHOICES = [("app", "Added in the app"), ("store", "Store request")]
+    source = models.CharField(max_length=10, choices=SOURCE_CHOICES, default="app")
+    # The customer's private page: long, random, never the booking number.
+    public_token = models.CharField(
+        max_length=64, unique=True, null=True, blank=True, editable=False
+    )
+    # Who has to act next, and by when ("owner" / "customer" / "").
+    waiting_on = models.CharField(max_length=10, blank=True, default="")
+    respond_by = models.DateTimeField(null=True, blank=True)
+    # Status the request was in when it expired ("request" / "accepted"),
+    # so a late reply picks up where it stopped.
+    expired_from = models.CharField(max_length=20, blank=True, default="")
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    # When the customer agreed: from here it is revenue and uses a free
+    # booking (counted_at), and the invoice is made.
+    agreed_at = models.DateTimeField(null=True, blank=True)
+    counted_at = models.DateTimeField(null=True, blank=True)
+    agreement = models.JSONField(default=dict, blank=True)
+    owner_note = models.TextField(blank=True, default="")
+    decline_reason = models.CharField(max_length=255, blank=True, default="")
+    deposit_due = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    deposit_due_by = models.DateTimeField(null=True, blank=True)
+    # Cancellation and refund (NeoOps shows the refund; it never moves money).
+    cancelled_by = models.CharField(max_length=10, blank=True, default="")
+    cancel_reason = models.CharField(max_length=255, blank=True, default="")
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    REFUND_STATES = [
+        ("", "None"),
+        ("due", "Refund due"),
+        ("settling", "Owner settling costs"),
+        ("paid", "Refund paid"),
+    ]
+    refund_state = models.CharField(
+        max_length=10, choices=REFUND_STATES, blank=True, default=""
+    )
+    refund_due = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    settle_by = models.DateTimeField(null=True, blank=True)
+    cancellation_costs = models.JSONField(default=list, blank=True)
+    reminders_sent = models.JSONField(default=list, blank=True)
     last_reminder_sent_at = models.DateTimeField(null=True, blank=True)
     amount_paid = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     comments = models.TextField(blank=True, null=True)
@@ -575,11 +635,14 @@ class BookingItemUnit(models.Model):
     quantity_picked_up = models.PositiveIntegerField(default=0)
     quantity_returned_good = models.PositiveIntegerField(default=0)
     quantity_returned_damaged = models.PositiveIntegerField(default=0)
+    # Pieces that never came back (issue 83). They close the line like a
+    # return, so the booking can finish, but leave the owner's stock.
+    quantity_lost = models.PositiveIntegerField(default=0)
     pickup_date = models.DateTimeField(null=True, blank=True)
     return_date = models.DateTimeField(null=True, blank=True)
     return_condition = models.CharField(
         max_length=20,
-        choices=[("good", "Good"), ("damaged", "Damaged")],
+        choices=[("good", "Good"), ("damaged", "Damaged"), ("lost", "Lost")],
         blank=True,
         null=True,
     )
@@ -859,7 +922,7 @@ def update_booking_and_item_status(sender, instance, **kwargs):
 
 # Statuses the handover may move a booking between.
 HANDOVER_STATUSES = (
-    "booked",
+    "reserved",
     "confirmed",
     "picked_up",
     "returned",
@@ -880,12 +943,13 @@ def handover_status(booking):
     # critical accessory came back missing or damaged.
     if total_picked_up == total_returned:
         incomplete = BookingItemUnit.objects.filter(
-            booking_item__booking=booking, status="returned_incomplete"
+            Q(status="returned_incomplete") | Q(quantity_lost__gt=0),
+            booking_item__booking=booking,
         ).exists()
         return "returned_incomplete" if incomplete else "returned"
     # Something is still with the client. A short return (188 of 200) stays
     # "picked up": the rest is still out.
-    if booking.status in ("booked", "confirmed"):
+    if booking.status in ("reserved", "confirmed"):
         return "picked_up"
     return None
 
@@ -912,8 +976,16 @@ class OrganizationBookingSettings(models.Model):
     is_accepting_requests = models.BooleanField(default=True)
     # Guests can pay online when requesting (or just send a request).
     online_payments_enabled = models.BooleanField(default=True)
-    # Share of the booking total paid upfront online (1–100).
+    # Deposit to secure a store booking, as a share of the total (0–100).
+    # If the customer cancels late, this is the most the owner can keep.
     deposit_percent = models.PositiveSmallIntegerField(default=100)
+    # Customers who cancel at least this many days before the hire get
+    # everything back.
+    free_cancel_days = models.PositiveSmallIntegerField(default=7)
+    # For the booking agreement (switched off until the wording is final).
+    late_fee_per_day = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
     storefront_name = models.CharField(
         max_length=255,
         null=True,

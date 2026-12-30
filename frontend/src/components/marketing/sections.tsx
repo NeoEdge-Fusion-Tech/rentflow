@@ -510,7 +510,7 @@ export function Outcomes() {
             <div
               style={{ fontSize: "14px", color: "#66717C", marginTop: "4px" }}
             >
-              Your storefront takes requests and deposits.
+              Your storefront takes requests. Online deposits soon.
             </div>
           </div>
           <div
@@ -921,7 +921,8 @@ export function HowItWorks() {
               style={{ fontSize: "15px", color: "#66717C", margin: "8px 0 0" }}
             >
               Put it in your Instagram bio, WhatsApp status and ads. Every click
-              lands on a page that takes the booking and the deposit.
+              lands on a page that takes the booking request. Taking the deposit
+              online is coming soon.
             </p>
           </li>
           <li
@@ -1585,9 +1586,9 @@ export function Faq({ premiumAnswer }: { premiumAnswer: React.ReactNode }) {
               }}
             >
               Yes. The scanner uses the phone camera, checklists work on any
-              phone, and roles control who can see money. Install it like an
-              app, and it keeps working on site with poor network, then syncs
-              when you're back online.
+              phone, and roles control who can see money. You can install it
+              like an app. It needs a network connection to save changes;
+              working fully offline is coming soon.
             </p>
           </details>
           <details
@@ -1636,9 +1637,11 @@ export function Faq({ premiumAnswer }: { premiumAnswer: React.ReactNode }) {
                 margin: "14px 0 0",
               }}
             >
-              Yes. Share your storefront link, choose a deposit (25%, 50% or
-              full), and paid bookings are confirmed with an invoice and receipt
-              sent to the customer.
+              They can book online now; paying online is coming soon. Share your
+              storefront link and customers send a booking request; you accept
+              it, send the invoice, and record the deposit when it's paid (25%,
+              50% or full). Taking the deposit online through the storefront is
+              coming soon.
             </p>
           </details>
           <details
@@ -1689,9 +1692,9 @@ export function Faq({ premiumAnswer }: { premiumAnswer: React.ReactNode }) {
             >
               That's the point. Every quote, invoice and receipt carries your
               business name and bank details, and each payment you record sends
-              the client a receipt. Clients can see all their documents in your
-              client portal, and storefront payments go through licensed payment
-              providers.
+              the client a receipt, and invoice links open on a page with your
+              name on it. A client portal for all their documents is coming
+              soon.
             </p>
           </details>
           <details
@@ -2554,9 +2557,9 @@ export function ProductTour() {
                     <h3>Bookings &amp; storefront</h3>
                     <p>
                       Your storefront checks availability by date, so two
-                      clients never book the same LED wall. Customers pay a
-                      deposit to lock the date, or send a request so you can
-                      confirm and quote first.
+                      clients never book the same LED wall. Customers send a
+                      request so you can confirm and quote first. Paying the
+                      deposit online is coming soon.
                     </p>
                     <ul>
                       <li>
@@ -2589,7 +2592,8 @@ export function ProductTour() {
                             <path d="M5 12l5 5 9-10"></path>
                           </svg>
                         </span>
-                        Deposits of 25%, 50% or full payment upfront
+                        Deposits of 25%, 50% or full payment upfront (online
+                        payment soon)
                       </li>
                       <li>
                         <span className="pt-tick">
@@ -2605,7 +2609,7 @@ export function ProductTour() {
                             <path d="M5 12l5 5 9-10"></path>
                           </svg>
                         </span>
-                        Client portal for their quotes and invoices
+                        Client portal for their quotes and invoices (soon)
                       </li>
                     </ul>
                     <Link className="pt-link" to="/register">

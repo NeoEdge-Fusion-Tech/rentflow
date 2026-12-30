@@ -48,11 +48,21 @@ from rest_framework.response import Response
 from users.models import Client, Vendor
 from users.mixins import TenantIsolationMixin
 from payment.models import Payment, Invoice
-from users.permissions import HasModulePermission
+from users.permissions import (
+    HasModulePermission,
+    ReadForMembersWritesNeedModule,
+    user_can,
+)
 
 
 class OrganizationBookingSettingsAPIView(APIView):
-    permission_classes = [permissions.IsAuthenticated, HasPaidSubscription]
+    # Members read the store settings (store link, hours); Settings edits.
+    permission_classes = [
+        permissions.IsAuthenticated,
+        HasPaidSubscription,
+        ReadForMembersWritesNeedModule,
+    ]
+    required_module = "settings"
 
     def get(self, request):
         if not hasattr(request.user, "organization") or not request.user.organization:
@@ -154,6 +164,15 @@ class ProductCategoryViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
 class ProductViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = Product.objects.all()
     serializer_class = ProductSerializer
+
+    def destroy(self, request, *args, **kwargs):
+        from .delete_rules import product_delete_problem
+
+        problem = product_delete_problem(self.get_object())
+        if problem:
+            return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
+        return super().destroy(request, *args, **kwargs)
+
     permission_classes = [
         permissions.IsAuthenticated,
         HasPaidSubscription,
@@ -162,7 +181,14 @@ class ProductViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     required_module = "inventory"
     filter_backends = [django_filters.DjangoFilterBackend, filters.SearchFilter]
     filterset_fields = ["category", "is_active"]
-    search_fields = ["name", "slug", "description"]
+    # Serial numbers and item names too (issue 41).
+    search_fields = [
+        "name",
+        "slug",
+        "description",
+        "units__serial_number",
+        "units__name",
+    ]
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -412,12 +438,29 @@ class BookingFilter(django_filters.FilterSet):
 
     class Meta:
         model = Booking
-        fields = ["status", "payment_status", "delivery_mode", "client"]
+        fields = ["status", "payment_status", "delivery_mode", "client", "overdue"]
+
+    # Out with the client after the return date (issue 55).
+    overdue = django_filters.BooleanFilter(method="filter_overdue")
+
+    def filter_overdue(self, queryset, name, value):
+        if not value:
+            return queryset
+        return queryset.filter(status="picked_up", return_date__lt=timezone.now())
 
 
 class BookingViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = Booking.objects.all()
     serializer_class = BookingSerializer
+
+    def destroy(self, request, *args, **kwargs):
+        from .delete_rules import booking_delete_problem
+
+        problem = booking_delete_problem(self.get_object())
+        if problem:
+            return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
+        return super().destroy(request, *args, **kwargs)
+
     permission_classes = [
         permissions.IsAuthenticated,
         HasPaidSubscription,
@@ -473,6 +516,7 @@ class BookingViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 "items__units__handover_checks__performed_by",
                 "items__units__handover_checks__resolved_by",
                 "invoices",
+                "payments__receipt",
             )
         )
 
@@ -513,10 +557,12 @@ class BookingViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 quota = plan.max_inventory_booking_per_month
                 if quota != -1:
                     now = timezone.now()
+                    # Only bookings that went ahead count: an owner's own,
+                    # and store requests the customer agreed to.
                     current_month_bookings = Booking.objects.filter(
                         organization=org,
-                        created_at__year=now.year,
-                        created_at__month=now.month,
+                        counted_at__year=now.year,
+                        counted_at__month=now.month,
                     ).count()
 
                     if current_month_bookings >= quota:
@@ -524,13 +570,175 @@ class BookingViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                             f"You have reached your limit of {quota} bookings per month. Please upgrade your plan to continue."
                         )
 
-        kwargs = {"created_by": user, "updated_by": user}
+        kwargs = {
+            "created_by": user,
+            "updated_by": user,
+            "source": "app",
+            "counted_at": timezone.now(),
+        }
         if not user.is_superuser:
             kwargs["organization"] = user.organization
         serializer.save(**kwargs)
 
     def perform_update(self, serializer):
+        from rest_framework.exceptions import ValidationError
+
+        from . import store_flow
+
+        before = serializer.instance.status
+        wants = serializer.validated_data.get("status")
+        booking = serializer.instance
+        # A fully paid invoice is locked (issue 70): its booking's discount
+        # can't change it any more.
+        changes_discount = any(
+            f in serializer.validated_data
+            and serializer.validated_data[f] != getattr(booking, f)
+            for f in ("discount_amount", "discount_percentage")
+        )
+        if changes_discount and booking.invoices.filter(status="paid").exists():
+            raise ValidationError(
+                {
+                    "error": "This booking's invoice is paid, so its amounts are "
+                    "locked. To correct it, cancel the invoice and issue a new one."
+                }
+            )
+        # Store bookings move through their own steps (accept, cancel...),
+        # so the customer is told and refunds are worked out.
+        # "Picked up" means the items went out: check them out, so the stock
+        # moves too (issue 38).
+        if wants == "picked_up" and before != "picked_up":
+            out = sum(i.total_picked_up or 0 for i in booking.items.all())
+            if out == 0:
+                raise ValidationError(
+                    {
+                        "error": "Check the items out first (Check out, or the "
+                        "Validator): that marks it picked up and moves the stock."
+                    }
+                )
+        if booking.source == "store" and wants and wants != before:
+            if wants == "cancelled" and before not in store_flow.ENDED:
+                serializer.validated_data.pop("status")
+                serializer.save(updated_by=self.request.user)
+                try:
+                    store_flow.cancel(
+                        booking,
+                        "owner",
+                        self.request.data.get("cancel_reason") or "Cancelled by us",
+                        user=self.request.user,
+                    )
+                except store_flow.FlowError as e:
+                    raise ValidationError({"error": str(e)})
+                return
+            if before in ("request", "accepted", "expired", "declined") and wants in (
+                "confirmed",
+                "reserved",
+                "accepted",
+            ):
+                raise ValidationError(
+                    {
+                        "error": "Use Accept on a store request: the customer "
+                        "then agrees before it's booked."
+                    }
+                )
         serializer.save(updated_by=self.request.user)
+        # A cancelled booking's unpaid invoice is cancelled too, so it stops
+        # counting as revenue and money owed (issue 53). One with money on it
+        # stays, so the refund can be seen against it.
+        if wants == "cancelled" and before != "cancelled":
+            store_flow.close_unpaid_invoice(serializer.instance)
+        store_flow.check_terms_changed(serializer.instance)
+
+    def list(self, request, *args, **kwargs):
+        from . import store_flow
+
+        if getattr(request.user, "organization", None) is not None:
+            store_flow.sweep(request.user.organization)
+        return super().list(request, *args, **kwargs)
+
+    def _flow(self, request, step):
+        from . import store_flow
+
+        booking = self.get_object()
+        try:
+            step(booking, store_flow)
+        except store_flow.FlowError as e:
+            return Response({"error": str(e)}, status=400)
+        booking = self.get_queryset().get(pk=booking.pk)
+        return Response(self.get_serializer(booking).data)
+
+    @action(detail=True, methods=["post"])
+    def accept(self, request, pk=None):
+        return self._flow(
+            request,
+            lambda b, f: f.accept(b, request.user, request.data.get("note", "")),
+        )
+
+    @action(detail=True, methods=["post"])
+    def decline(self, request, pk=None):
+        return self._flow(
+            request, lambda b, f: f.decline(b, request.data.get("reason"), request.user)
+        )
+
+    @action(detail=True, methods=["post"], url_path="cancel-booking")
+    def cancel_booking(self, request, pk=None):
+        reason = (request.data.get("reason") or "").strip()
+        if not reason:
+            return Response({"error": "Please give a reason."}, status=400)
+
+        def step(b, f):
+            if b.source == "store":
+                return f.cancel(b, "owner", reason, user=request.user)
+            if b.status in ("picked_up", "returned", "returned_incomplete"):
+                raise f.FlowError("Items have already gone out.")
+            b.status = "cancelled"
+            b.cancelled_by, b.cancel_reason = "owner", reason[:255]
+            b.cancelled_at = timezone.now()
+            b.updated_by = request.user
+            b.save()
+            f.close_unpaid_invoice(b)
+
+        return self._flow(request, step)
+
+    @action(detail=True, methods=["post"], url_path="more-time")
+    def more_time(self, request, pk=None):
+        return self._flow(
+            request, lambda b, f: f.give_more_time(b, 24, user=request.user)
+        )
+
+    @action(detail=True, methods=["post"])
+    def release(self, request, pk=None):
+        return self._flow(request, lambda b, f: f.release(b, user=request.user))
+
+    @action(detail=True, methods=["post"])
+    def settle(self, request, pk=None):
+        return self._flow(
+            request,
+            lambda b, f: f.settle(
+                b, request.data.get("costs") or [], user=request.user
+            ),
+        )
+
+    @action(detail=True, methods=["post"], url_path="refund-paid")
+    def refund_paid(self, request, pk=None):
+        return self._flow(
+            request, lambda b, f: f.mark_refund_paid(b, user=request.user)
+        )
+
+    @action(detail=True, methods=["get"])
+    def whatsapp(self, request, pk=None):
+        """The message (with the customer's link) for the owner to send."""
+        from . import store_flow
+
+        booking = self.get_object()
+        if not booking.public_token:
+            return Response({"error": "This booking has no customer page."}, status=400)
+        return Response(
+            {
+                "url": store_flow.whatsapp_url(booking),
+                "text": store_flow.whatsapp_text(booking),
+                "has_phone": bool(booking.contact_phone),
+            }
+        )
 
     @action(
         detail=True,
@@ -704,23 +912,36 @@ class TenantStatsAPIView(APIView):
 
         # Revenue follows the same rule as Analytics and the P&L dashboard:
         # every billed invoice issued in the month (analytics.views).
-        from analytics.views import Period, billed_invoices
+        from analytics.views import Period, billed_revenue
 
         tz = organization.tzinfo
         today = timezone.now().astimezone(tz).date()
         start_of_month = today.replace(day=1)
+
+        # Today's work, for everyone (no money in it): what goes out and
+        # comes back today, what is late, and requests waiting for an answer.
+        day_start = datetime.datetime.combine(today, datetime.time.min, tzinfo=tz)
+        day_end = day_start + datetime.timedelta(days=1)
+        org_bookings = Booking.objects.filter(organization_id=organization.id)
+        today_work = {
+            "pickups_today": org_bookings.filter(
+                status="confirmed", pickup_date__gte=day_start, pickup_date__lt=day_end
+            ).count(),
+            "returns_today": org_bookings.filter(
+                status="picked_up", return_date__gte=day_start, return_date__lt=day_end
+            ).count(),
+            "late_returns": org_bookings.filter(
+                status="picked_up", return_date__lt=timezone.now()
+            ).count(),
+            "requests_waiting": booking_stats["request"],
+        }
 
         def month_revenue(first_day):
             last_day = (first_day + relativedelta(months=1)) - datetime.timedelta(
                 days=1
             )
             period = Period(first_day, last_day, tz)
-            return float(
-                billed_invoices(organization, period).aggregate(t=Sum("total_amount"))[
-                    "t"
-                ]
-                or 0
-            )
+            return float(billed_revenue(organization, period))
 
         monthly_revenue = month_revenue(start_of_month)
 
@@ -771,13 +992,23 @@ class TenantStatsAPIView(APIView):
                 }
             )
 
+        # Revenue is a money total: only roles that may see Reports get it.
+        sees_money = user_can(request.user, "reports")
+        if not sees_money:
+            monthly_revenue = None
+            for month in chart_data:
+                month.pop("revenue", None)
         return Response(
             {
                 "total_products": total_products,
                 "active_bookings": active_bookings,
                 "total_clients": total_clients,
                 "total_vendors": total_vendors,
-                "monthly_revenue": float(monthly_revenue),
+                "monthly_revenue": (
+                    float(monthly_revenue) if monthly_revenue is not None else None
+                ),
+                "sees_money": sees_money,
+                "today": today_work,
                 "currency_symbol": (
                     organization.currency.symbol if organization.currency else "$"
                 ),
@@ -857,6 +1088,19 @@ class HandoverCheckViewSet(TenantIsolationMixin, viewsets.ReadOnlyModelViewSet):
         return Response(self.get_serializer(check).data)
 
 
+def note_lost(booking_unit, unit, qty):
+    """Write on the booking what was lost and what it costs (issue 83)."""
+    booking = booking_unit.booking_item.booking
+    price = unit.product.replacement_price
+    cost = f", replacement {price * qty:,.2f}" if price else ""
+    line = f"Lost at check-in: {qty} x {unit.product.name}"
+    if unit.serial_number:
+        line += f" ({unit.serial_number})"
+    line += f"{cost} ({timezone.localdate():%d %b %Y})."
+    booking.comments = "\n".join(p for p in [booking.comments or "", line] if p)
+    booking.save(update_fields=["comments"])
+
+
 class ScanItemAPIView(APIView):
     permission_classes = [permissions.IsAuthenticated, HasPaidSubscription]
 
@@ -911,7 +1155,9 @@ class ScanItemAPIView(APIView):
         req_quantity = request.data.get("quantity")
         qty_good = request.data.get("qty_good")
         qty_damaged = request.data.get("qty_damaged")
-        condition = request.data.get("condition", "good")  # For single units
+        qty_lost = request.data.get("qty_lost")
+        # For single units: good, damaged or lost (issue 83).
+        condition = request.data.get("condition", "good")
         # The validator app knows the exact booking line; the plain scanner
         # matches the first open booking for the serial.
         target = {}
@@ -968,7 +1214,7 @@ class ScanItemAPIView(APIView):
                         **target,
                         quantity_picked_up__lt=models.F("quantity"),
                         booking_item__booking__status__in=[
-                            "booked",
+                            "reserved",
                             "confirmed",
                             "picked_up",
                         ],
@@ -1075,7 +1321,7 @@ class ScanItemAPIView(APIView):
                         **target,
                         status="pending",
                         booking_item__booking__status__in=[
-                            "booked",
+                            "reserved",
                             "confirmed",
                             "picked_up",
                         ],
@@ -1161,7 +1407,7 @@ class ScanItemAPIView(APIView):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
 
-                if qty_good is None and qty_damaged is None:
+                if qty_good is None and qty_damaged is None and qty_lost is None:
                     total_out = booking_unit.quantity_picked_up - (
                         booking_unit.quantity_returned_good
                         + booking_unit.quantity_returned_damaged
@@ -1179,7 +1425,11 @@ class ScanItemAPIView(APIView):
                 try:
                     q_good = int(qty_good or 0)
                     q_damaged = int(qty_damaged or 0)
-                    if q_good < 0 or q_damaged < 0 or (q_good + q_damaged) <= 0:
+                    q_lost = int(qty_lost or 0)
+                    if (
+                        min(q_good, q_damaged, q_lost) < 0
+                        or (q_good + q_damaged + q_lost) <= 0
+                    ):
                         raise ValueError()
                 except:
                     return Response(
@@ -1187,7 +1437,8 @@ class ScanItemAPIView(APIView):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
 
-                total_returning = q_good + q_damaged
+                # Lost pieces close the line like a return (issue 83).
+                total_returning = q_good + q_damaged + q_lost
                 total_out = booking_unit.quantity_picked_up - (
                     booking_unit.quantity_returned_good
                     + booking_unit.quantity_returned_damaged
@@ -1223,7 +1474,10 @@ class ScanItemAPIView(APIView):
                 )
 
                 booking_unit.quantity_returned_good += q_good
-                booking_unit.quantity_returned_damaged += q_damaged
+                # Lost pieces count as back-but-not-good, so the hire can
+                # close; quantity_lost says which ones never came back.
+                booking_unit.quantity_returned_damaged += q_damaged + q_lost
+                booking_unit.quantity_lost += q_lost
 
                 # Sync with ghost fields to satisfy NOT NULL constraints
                 booking_unit.quantity_returned_in_good_condition = (
@@ -1254,6 +1508,10 @@ class ScanItemAPIView(APIView):
                     unit.quantity_damaged = min(
                         unit.quantity, (unit.quantity_damaged or 0) + q_damaged
                     )
+                # Lost pieces leave the stock and its value.
+                if q_lost > 0:
+                    unit.quantity = max(0, unit.quantity - q_lost)
+                    note_lost(booking_unit, unit, q_lost)
                 unit.sync_quantities()  # recalculates good / available
                 unit.save()
 
@@ -1273,7 +1531,8 @@ class ScanItemAPIView(APIView):
                     {
                         "success": True,
                         "checklist": check_summary(check),
-                        "message": f"Returned {q_good} good and {q_damaged} damaged items",
+                        "message": f"Returned {q_good} good and {q_damaged} damaged"
+                        + (f"; {q_lost} lost" if q_lost else ""),
                         "product_name": unit.product.name,
                         "booking_id": f"#{booking.booking_id}",
                         "client_name": f"{booking.client.first_name} {booking.client.last_name}",
@@ -1323,10 +1582,17 @@ class ScanItemAPIView(APIView):
                     lines,
                     request.user,
                     request.data.get("checklist_note", ""),
-                    damaged=1 if condition == "damaged" else 0,
+                    damaged=1 if condition in ("damaged", "lost") else 0,
                 )
 
-                if condition == "damaged":
+                if condition == "lost":
+                    unit.status = "lost"
+                    booking_unit.quantity_returned_damaged = 1
+                    booking_unit.quantity_returned_in_damaged_condition = 1
+                    booking_unit.quantity_lost = 1
+                    booking_unit.return_condition = "lost"
+                    note_lost(booking_unit, unit, 1)
+                elif condition == "damaged":
                     unit.status = "damaged"
                     booking_unit.quantity_returned_damaged = 1
                     booking_unit.quantity_returned_in_damaged_condition = 1
@@ -1341,7 +1607,7 @@ class ScanItemAPIView(APIView):
 
                 booking_unit.status = (
                     "returned_incomplete"
-                    if check and check.is_incomplete
+                    if (check and check.is_incomplete) or condition == "lost"
                     else "returned"
                 )
                 booking_unit.return_date = timezone.now()
@@ -1371,3 +1637,30 @@ class ScanItemAPIView(APIView):
                 )
 
         return Response({"error": "Invalid action"}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class StoreFlowCronView(APIView):
+    """Scheduled run of the store booking clock (expiry, reminders, unsettled
+    cancellations). The same sweep also runs whenever bookings are listed or a
+    customer opens their page, so this only catches quiet stores."""
+
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
+        import hmac
+
+        from django.conf import settings
+
+        from . import store_flow
+
+        secret = settings.CRON_SECRET
+        auth = request.headers.get("Authorization", "")
+        if not secret or not hmac.compare_digest(auth, f"Bearer {secret}"):
+            return Response({"error": "Unauthorized"}, status=401)
+        store_flow.sweep()
+        # The same daily run fills the bell for quiet accounts (issue 78).
+        from notification.alerts import send_all_due_alerts
+
+        send_all_due_alerts()
+        return Response({"ok": True})

@@ -25,6 +25,7 @@ FUNDING_FIELDS = [
     "amount_repaid",
     "amount_outstanding",
     "can_review",
+    "pay_by",
 ]
 
 
@@ -103,10 +104,28 @@ class FundingFieldsMixin(serializers.Serializer):
             data["funding_source"] = funding
             data["creditor"] = None
             data["claim_status"] = FundedExpense.CLAIM_APPROVED
+            data["pay_by"] = None  # nothing owed, nothing to pay by
             return data
 
-        # Debts are owed to an outside person (never a vendor record):
-        # someone who paid for it, or someone who supplied it on credit.
+        # A vendor's own cost bought on credit is owed to that vendor (issue
+        # 49), unless an outside person is named. Otherwise debts are owed to
+        # an outside person: someone who paid, or who supplied it on credit.
+        vendor = current("vendor") if current("expense_type") == "vendor" else None
+        on_vendor_credit = funding == FundedExpense.FUNDING_CREDIT and vendor
+        if (
+            on_vendor_credit
+            and org is not None
+            and (
+                creditor is None
+                or (
+                    creditor.kind == Creditor.KIND_VENDOR
+                    and creditor.vendor_id != vendor.pk
+                )
+            )
+        ):
+            creditor = services.get_or_create_creditor(
+                org, vendor=vendor, created_by=user
+            )
         if creditor is None:
             raise serializers.ValidationError(
                 {
@@ -119,7 +138,9 @@ class FundingFieldsMixin(serializers.Serializer):
             )
         if org is None or creditor.organization_id != org.pk:
             raise serializers.ValidationError({"creditor": "Creditor not found."})
-        if creditor.kind == Creditor.KIND_VENDOR:
+        if creditor.kind == Creditor.KIND_VENDOR and not (
+            on_vendor_credit and creditor.vendor_id == vendor.pk
+        ):
             raise serializers.ValidationError(
                 {"creditor": "Choose an outside person, not a vendor."}
             )
@@ -265,6 +286,7 @@ class MoneyReceivedSerializer(serializers.ModelSerializer):
             "amount",
             "date",
             "purpose",
+            "pay_by",
             "bank_account",
             "bank_account_name",
             "reference",

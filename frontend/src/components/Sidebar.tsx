@@ -34,6 +34,7 @@ import { useTheme } from "../context/ThemeContext";
 import { useVisibility } from "../context/VisibilityContext";
 import {
   usePermissions,
+  canOpenPage,
   canUseValidator,
   isValidatorOnly,
 } from "../context/usePermissions";
@@ -234,60 +235,23 @@ export function Sidebar({
                     currentUser?.has_booking !== false
                   );
                 }
+                // The plan may leave out bookings and inventory.
                 if (
-                  item.label === "Inventory" &&
-                  (currentUser?.has_booking === false ||
-                    !hasPermission("inventory", "read"))
+                  (item.label === "Inventory" || item.label === "Bookings") &&
+                  currentUser?.has_booking === false
                 ) {
                   return false;
                 }
-                if (
-                  item.label === "Bookings" &&
-                  (currentUser?.has_booking === false ||
-                    !hasPermission("bookings", "read"))
-                ) {
-                  return false;
+                // Each page needs its permission module, as on the server
+                // (PAGE_MODULES in context/usePermissions.ts).
+                if (item.label === "Billing & Plans") {
+                  return (
+                    currentUser?.role === "admin" ||
+                    hasPermission("settings", "read")
+                  );
                 }
-                if (
-                  (item.label === "Analytics" || item.label === "Reports") &&
-                  currentUser?.role !== "admin" &&
-                  !hasPermission("reports", "read")
-                ) {
+                if (!canOpenPage(currentUser, item.path.split("?")[0])) {
                   return false;
-                }
-                if (
-                  item.label === "Payables" &&
-                  currentUser?.role !== "admin" &&
-                  !hasPermission("payments", "read")
-                ) {
-                  return false;
-                }
-                if (
-                  item.label === "Clients" &&
-                  !hasPermission("clients", "read")
-                ) {
-                  return false;
-                }
-                if (
-                  item.label === "Vendors" &&
-                  !hasPermission("vendors", "read")
-                ) {
-                  return false;
-                }
-                if (
-                  item.label === "Projects" &&
-                  !hasPermission("events", "read")
-                ) {
-                  return false;
-                }
-                if (currentUser?.role === "staff") {
-                  if (
-                    item.label === "Settings" ||
-                    item.label === "Payments" ||
-                    item.label === "Booking Settings"
-                  ) {
-                    return false;
-                  }
                 }
                 if (
                   item.label === "Invoices" &&

@@ -57,3 +57,36 @@ export function describePeriods(
   if (!names) return "";
   return `${periods} ${periods === 1 ? names[0] : names[1]}`;
 }
+
+/** The message to show for a failed API call: the server's own reason when
+ * it gave one ({ error }, { detail }, or the first field error). */
+export function apiErrorMessage(e: any, fallback = "Something went wrong.") {
+  const data = e?.response?.data;
+  if (!data) return fallback;
+  if (typeof data === "string") return data.length < 300 ? data : fallback;
+  const first = (v: any): string | undefined =>
+    Array.isArray(v) ? first(v[0]) : typeof v === "string" ? v : undefined;
+  const direct =
+    first(data.error) || first(data.detail) || first(data.non_field_errors);
+  if (direct) return direct;
+  for (const [key, value] of Object.entries(data)) {
+    const text = first(value);
+    if (text) return `${key.replace(/_/g, " ")}: ${text}`;
+  }
+  return fallback;
+}
+
+/** Event types, the same on the store form and in the app (issue 28). */
+export const EVENT_TYPE_OPTIONS: [string, string][] = [
+  ["", "Not an event / other hire"],
+  ["corporate", "Corporate event"],
+  ["wedding", "Wedding"],
+  ["party", "Party / social gathering"],
+  ["festival", "Festival / concert"],
+  ["other", "Other"],
+];
+
+export const eventTypeLabel = (value?: string | null) =>
+  EVENT_TYPE_OPTIONS.find(([v]) => v === (value || ""))?.[1] ||
+  value ||
+  "Not set";

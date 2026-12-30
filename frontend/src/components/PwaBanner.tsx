@@ -20,8 +20,8 @@ export function PwaBanner() {
         <div className="fixed top-0 left-0 right-0 z-50 bg-amber-600 text-white px-4 py-2 text-xs font-semibold flex items-center justify-center gap-2 shadow-md animate-in slide-in-from-top duration-300">
           <WifiOff className="w-4 h-4 shrink-0" />
           <span>
-            You are currently offline. Cached views remain available; new
-            changes will sync once connected.
+            You're offline. Pages you opened may still show, but changes can't
+            be saved until you're back online.
           </span>
         </div>
       )}
@@ -68,8 +68,8 @@ export function PwaBanner() {
               </div>
 
               <p className="text-xs text-[var(--text-muted)] mt-1 line-clamp-2">
-                Install for instant launch, standalone window mode, and offline
-                availability.
+                Install for quick launch from your home screen, in its own
+                window. You'll still need a connection to save changes.
               </p>
 
               <div className="flex items-center gap-2 mt-3">

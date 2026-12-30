@@ -22,13 +22,22 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = "django-insecure-(ot2^#r0-(uel5=j-ddmbrf_e$agc_f3^kk=5d$gt9&fwgyhs+"
+from decouple import Csv
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+# Debug shows file paths and settings on error pages, so it is only ever on
+# where it is asked for (DEBUG=True in .env), or for local SQLite work.
+DEBUG = config(
+    "DEBUG", default=config("ENV_MODE", default="local") == "local", cast=bool
+)
 
-ALLOWED_HOSTS = ["*"]
+# The key that signs sign-in tokens. Set SECRET_KEY in every deployed
+# environment; changing it signs everyone out once.
+_DEV_SECRET_KEY = "django-insecure-(ot2^#r0-(uel5=j-ddmbrf_e$agc_f3^kk=5d$gt9&fwgyhs+"
+SECRET_KEY = config("SECRET_KEY", default="") or _DEV_SECRET_KEY
+USING_DEV_SECRET_KEY = SECRET_KEY == _DEV_SECRET_KEY
+
+# Comma-separated, e.g. "api.getneoops.com,.vercel.app".
+ALLOWED_HOSTS = config("ALLOWED_HOSTS", default="*", cast=Csv())
 
 
 # Application definition
@@ -70,6 +79,7 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "config.middleware.ErrorLoggingMiddleware",
+    "users.deletion_log.CurrentRequestMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
@@ -255,6 +265,11 @@ REST_FRAMEWORK = {
     "DEFAULT_FILTER_BACKENDS": ["django_filters.rest_framework.DjangoFilterBackend"],
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "rest_framework_simplejwt.authentication.JWTAuthentication",
+    ],
+    # Without this DRF lets anyone in. Public views (storefront, invoice
+    # links, webhooks, sign-up) declare AllowAny themselves.
+    "DEFAULT_PERMISSION_CLASSES": [
+        "rest_framework.permissions.IsAuthenticated",
     ],
 }
 

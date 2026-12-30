@@ -109,3 +109,43 @@ class CanUseValidator(permissions.BasePermission):
     def has_permission(self, request, view):
         action = "read" if request.method in permissions.SAFE_METHODS else "write"
         return can_use_validator(request.user, action)
+
+
+def user_can(user, module, action="read"):
+    """Same rule as HasModulePermission, for use inside a view (e.g. to leave
+    money figures out of a reply)."""
+    if not user or not user.is_authenticated:
+        return False
+    if user.is_superuser or getattr(user, "role", None) == "admin":
+        return True
+    perms = role_permissions(user)
+    if action in (perms.get("_all") or []):
+        return True
+    return module_allows(perms.get(module), action)
+
+
+class ReadForMembersWritesNeedModule(HasModulePermission):
+    """Any member may read (the app needs the organization's name, currency
+    and bank accounts everywhere); changes need the view's module."""
+
+    def has_permission(self, request, view):
+        if request.method in permissions.SAFE_METHODS:
+            return bool(
+                request.user
+                and request.user.is_authenticated
+                and (
+                    request.user.is_superuser
+                    or getattr(request.user, "organization", None)
+                )
+            )
+        return super().has_permission(request, view)
+
+
+class SuperuserWritesOnly(permissions.BasePermission):
+    """Members may read; only NeoOps superadmins change it (e.g. a
+    subscription, which only changes through billing)."""
+
+    def has_permission(self, request, view):
+        if not (request.user and request.user.is_authenticated):
+            return False
+        return request.method in permissions.SAFE_METHODS or request.user.is_superuser

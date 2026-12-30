@@ -52,6 +52,56 @@ def _money(value):
     return str(Decimal(value).quantize(Decimal("0.01")))
 
 
+def _pay_by(e):
+    """The pay-by date: the one set on the debt, else (for a vendor's
+    project cost) the event start, when the first part is due."""
+    if getattr(e, "pay_by", None):
+        return e.pay_by
+    event = getattr(e, "event", None) if getattr(e, "event_id", None) else None
+    if event is not None and getattr(e, "before_event_payment_percentage", None):
+        return event.start_date
+    return None
+
+
+def _due(item):
+    """pay_by and days_late for a debt still owed (issue 22)."""
+    e = item["expense"]
+    pay_by = _pay_by(e)
+    late = 0
+    if pay_by and item["outstanding"] > 0 and item["status"] != "closed":
+        late = max(0, (timezone.localdate() - pay_by).days)
+    return {"pay_by": pay_by, "days_late": late}
+
+
+def _vendor_schedule(e, item):
+    """A vendor's before/after-event terms as two amounts with dates, so
+    Payables says what is due before the event (issue 50). Repayments are
+    counted against the first part first."""
+    before = getattr(e, "before_event_amount", None)
+    if before is None or not getattr(e, "event_id", None):
+        return None
+    before = Decimal(before)
+    after = Decimal(e.amount) - before
+    repaid = Decimal(item["repaid"])
+    first_left = max(Decimal("0"), before - repaid)
+    second_left = max(Decimal("0"), after - max(Decimal("0"), repaid - before))
+    event = e.event
+    return [
+        {
+            "label": "Before the event",
+            "amount": _money(before),
+            "outstanding": _money(first_left),
+            "due": event.start_date,
+        },
+        {
+            "label": "After the event",
+            "amount": _money(after),
+            "outstanding": _money(second_left),
+            "due": event.end_date or event.start_date,
+        },
+    ]
+
+
 def _debt_row(item):
     e = item["expense"]
     row = {
@@ -73,10 +123,12 @@ def _debt_row(item):
         "creditor_name": e.creditor.display_name if e.creditor_id else None,
         "status": item["status"],
         "closed_on": item["closed_on"],
+        **_due(item),
     }
     if item["kind"] == "event":
         row["event_id"] = e.event_id
         row["event_name"] = e.event.name if e.event_id else None
+        row["schedule"] = _vendor_schedule(e, item)
     if item["kind"] == "received":
         row["reference"] = e.reference
     return row
@@ -288,6 +340,11 @@ class RepaymentListView(APIView):
             )
         except ValueError:
             return Response({"error": "Enter a valid date."}, status=400)
+        # Money paid in the future hasn't been paid (issue 21).
+        if paid_on > timezone.localdate():
+            return Response(
+                {"error": "The repayment date can't be in the future."}, status=400
+            )
 
         bank_account = None
         if request.data.get("bank_account"):
@@ -524,6 +581,9 @@ class SummaryView(APIView):
         # Every approved debt ever recorded: total owed = repaid + still owed.
         total_owed = Decimal("0")
         total_repaid = Decimal("0")
+        # Past their pay-by date, and due in the next 7 days (issue 22).
+        late_amount = due_soon_amount = Decimal("0")
+        late_count = due_soon_count = 0
         for item in services.debts(org):
             total_owed += Decimal(item["expense"].amount)
             total_repaid += item["repaid"]
@@ -532,6 +592,13 @@ class SummaryView(APIView):
             e = item["expense"]
             outstanding += item["outstanding"]
             by_source[e.funding_source] += item["outstanding"]
+            pay_by = _pay_by(e)
+            if pay_by and pay_by < today:
+                late_amount += item["outstanding"]
+                late_count += 1
+            elif pay_by and (pay_by - today).days <= 7:
+                due_soon_amount += item["outstanding"]
+                due_soon_count += 1
             age = (today - (e.date or e.created_at.date())).days
             for limit, label in self.BUCKETS:
                 if limit is None or age <= limit:
@@ -563,6 +630,10 @@ class SummaryView(APIView):
                     sum((Decimal(i["expense"].amount) for i in pending), Decimal("0"))
                 ),
                 "repaid_this_month": _money(repaid_this_month),
+                "late_count": late_count,
+                "late_amount": _money(late_amount),
+                "due_soon_count": due_soon_count,
+                "due_soon_amount": _money(due_soon_amount),
                 "aging": [{"bucket": k, "amount": _money(v)} for k, v in aging.items()],
             }
         )

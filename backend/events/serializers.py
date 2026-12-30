@@ -30,6 +30,7 @@ class ExpenseLineItemSerializer(
             "vendor_details",
             "name",
             "amount",
+            "planned_amount",
             "before_event_amount",
             "after_event_amount",
             "before_event_payment_percentage",
@@ -41,6 +42,7 @@ class ExpenseLineItemSerializer(
             *FUNDING_FIELDS,
         ]
         read_only_fields = [
+            "planned_amount",
             "created_at",
             "updated_at",
             "before_event_amount",
@@ -185,6 +187,37 @@ class EventSerializer(TenantSerializerMixin, serializers.ModelSerializer):
 
 class ChecklistTaskSerializer(TenantSerializerMixin, serializers.ModelSerializer):
     subtasks = serializers.SerializerMethodField()
+    # Who does it, and whether it's past its date (issue 79).
+    assigned_to_name = serializers.SerializerMethodField()
+    is_late = serializers.SerializerMethodField()
+
+    def get_assigned_to_name(self, obj):
+        u = obj.assigned_to
+        if not u:
+            return None
+        return f"{u.first_name} {u.last_name}".strip() or u.email
+
+    def get_is_late(self, obj):
+        from django.utils import timezone
+
+        return bool(obj.due_date and not obj.is_done and obj.due_date < timezone.now())
+
+    def validate_assigned_to(self, user):
+        if user is None:
+            return user
+        request = self.context.get("request")
+        org_id = getattr(getattr(request, "user", None), "organization_id", None)
+        from users.models import OrganizationMembership
+
+        in_team = (
+            user.organization_id == org_id
+            or OrganizationMembership.objects.filter(
+                user=user, organization_id=org_id, is_active=True
+            ).exists()
+        )
+        if not in_team:
+            raise serializers.ValidationError("Choose someone on your team.")
+        return user
 
     class Meta:
         model = ChecklistTask
@@ -196,6 +229,9 @@ class ChecklistTaskSerializer(TenantSerializerMixin, serializers.ModelSerializer
             "name",
             "description",
             "due_date",
+            "assigned_to",
+            "assigned_to_name",
+            "is_late",
             "is_done",
             "position",
             "subtasks",

@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
+import { firstError, passwordProblem } from "../components/PasswordField";
+import { DeletionLog } from "../components/DeletionLog";
 import { useSearchParams } from "react-router-dom";
 import Cropper from "react-easy-crop";
 import getCroppedImg from "../utils/cropImage";
@@ -70,17 +72,43 @@ const timeZoneOptions = (current?: string) => {
     });
 };
 
+// What each permission module covers, as the role editor shows it. The
+// server checks the same modules (backend/users/roles.py).
+const MODULE_LABELS: Record<string, string> = {
+  dashboard: "Dashboard",
+  bookings: "Bookings",
+  invoices: "Invoices & receipts",
+  quotations: "Quotations",
+  inventory: "Inventory",
+  clients: "Clients",
+  vendors: "Vendors",
+  projects: "Projects & their costs",
+  expenses: "General expenses",
+  payments: "Payments & Payables",
+  reports: "Revenue, analytics & reports",
+  team: "Team & roles",
+  settings: "Company settings",
+  validator_app: "Validator",
+};
+
 export function Settings() {
   const { showNotification, showConfirm } = useNotification();
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get("tab");
+  // ?tab=billing / team / roles opens that tab (links from emails and
+  // notifications).
+  const TAB_FROM_PARAM: Record<string, string> = {
+    billing: "Billing & Plans",
+    team: "Team",
+    roles: "Roles & Permissions",
+  };
   const [activeTab, setActiveTab] = useState(
-    tabParam === "billing" ? "Billing & Plans" : "Workspace",
+    (tabParam && TAB_FROM_PARAM[tabParam]) || "Workspace",
   );
 
   useEffect(() => {
-    if (tabParam === "billing") {
-      setActiveTab("Billing & Plans");
+    if (tabParam && TAB_FROM_PARAM[tabParam]) {
+      setActiveTab(TAB_FROM_PARAM[tabParam]);
     } else if (!tabParam && activeTab === "Billing & Plans") {
       setActiveTab("Workspace");
     }
@@ -105,8 +133,12 @@ export function Settings() {
       dashboard: { read: true, write: false, delete: false },
       bookings: { read: false, write: false, delete: false },
       invoices: { read: false, write: false, delete: false },
+      quotations: { read: false, write: false, delete: false },
       inventory: { read: false, write: false, delete: false },
+      clients: { read: false, write: false, delete: false },
+      vendors: { read: false, write: false, delete: false },
       projects: { read: false, write: false, delete: false },
+      expenses: { read: false, write: false, delete: false },
       payments: { read: false, write: false, delete: false },
       team: { read: false, write: false, delete: false },
       settings: { read: false, write: false, delete: false },
@@ -139,18 +171,70 @@ export function Settings() {
   });
   const [isChangingPassword, setIsChangingPassword] = useState(false);
 
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
+  const [profileForm, setProfileForm] = useState({
+    first_name: "",
+    last_name: "",
+    email: "",
+  });
+  const [savingProfile, setSavingProfile] = useState(false);
+  useEffect(() => {
+    if (currentUser)
+      setProfileForm({
+        first_name: currentUser.first_name || "",
+        last_name: currentUser.last_name || "",
+        email: currentUser.email || "",
+      });
+  }, [currentUser]);
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingProfile(true);
+    try {
+      const res = await AuthService.updateMe({
+        first_name: profileForm.first_name.trim(),
+        last_name: profileForm.last_name.trim(),
+        email: profileForm.email.trim(),
+      });
+      setCurrentUser(res.data);
+      showNotification(
+        res.data.email !== currentUser?.email
+          ? `Saved. Sign in with ${res.data.email} from now on.`
+          : "Profile saved.",
+        "success",
+      );
+    } catch (err: any) {
+      showNotification(
+        firstError(err.response?.data, "Couldn't save your profile."),
+        "error",
+      );
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!myProfilePassword.current_password || !myProfilePassword.new_password)
       return;
+    if (myProfilePassword.new_password !== confirmNewPassword) {
+      showNotification("The two new passwords don't match.", "warning");
+      return;
+    }
+    const problem = passwordProblem(myProfilePassword.new_password);
+    if (problem) {
+      showNotification(problem, "warning");
+      return;
+    }
     try {
       setIsChangingPassword(true);
       await AuthService.changePassword(myProfilePassword);
       showNotification("Password changed successfully.", "success");
       setMyProfilePassword({ current_password: "", new_password: "" });
+      setConfirmNewPassword("");
     } catch (err: any) {
       showNotification(
-        err.response?.data?.error || "Failed to change password.",
+        firstError(err.response?.data, "Failed to change password."),
         "error",
       );
     } finally {
@@ -466,22 +550,22 @@ export function Settings() {
 
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (
-      !newUser.first_name ||
-      !newUser.last_name ||
-      !newUser.email ||
-      !newUser.password
-    ) {
-      showNotification("All fields are required.", "warning");
+    if (!newUser.first_name || !newUser.last_name || !newUser.email) {
+      showNotification("Name and email are required.", "warning");
+      return;
+    }
+    if (newUser.password && passwordProblem(newUser.password)) {
+      showNotification(passwordProblem(newUser.password)!, "warning");
       return;
     }
     try {
-      await UserService.create({
+      // No password: they get an invite email to choose their own (issue 87).
+      const res = await UserService.create({
         username: newUser.email, // using email as username
         first_name: newUser.first_name,
         last_name: newUser.last_name,
         email: newUser.email,
-        password: newUser.password,
+        ...(newUser.password ? { password: newUser.password } : {}),
         role: newUser.role,
       });
       setShowAddUserModal(false);
@@ -493,10 +577,20 @@ export function Settings() {
         role: "admin",
       });
       fetchUsers();
-      showNotification("Team member added!", "success");
-    } catch (e) {
+      showNotification(
+        res.data?.invite_sent === false
+          ? "Team member added, but the invite email didn't send. Use Send reset email to try again."
+          : res.data?.invite_sent
+            ? `Team member added. We emailed ${newUser.email} a link to choose a password.`
+            : "Team member added!",
+        res.data?.invite_sent === false ? "warning" : "success",
+      );
+    } catch (e: any) {
       console.error(e);
-      showNotification("Failed to add user.", "error");
+      showNotification(
+        firstError(e.response?.data, "Failed to add user."),
+        "error",
+      );
     }
   };
 
@@ -559,17 +653,15 @@ export function Settings() {
       setNewPassword("");
       setSelectedUser(null);
       showNotification("Password updated successfully.", "success");
-    } catch (error) {
+    } catch (error: any) {
       console.error("Failed to set password", error);
-      showNotification("Failed to update password.", "error");
+      showNotification(
+        firstError(error.response?.data, "Failed to update password."),
+        "error",
+      );
     } finally {
       setIsSettingPassword(false);
     }
-  };
-
-  const openRemoveTeamModal = (user: any) => {
-    setMemberToRemove(user);
-    setShowConfirmModal(true);
   };
 
   const [isUpgrading, setIsUpgrading] = useState(false);
@@ -632,8 +724,12 @@ export function Settings() {
     dashboard: { read: true, write: false, delete: false },
     bookings: { read: false, write: false, delete: false },
     invoices: { read: false, write: false, delete: false },
+    quotations: { read: false, write: false, delete: false },
     inventory: { read: false, write: false, delete: false },
+    clients: { read: false, write: false, delete: false },
+    vendors: { read: false, write: false, delete: false },
     projects: { read: false, write: false, delete: false },
+    expenses: { read: false, write: false, delete: false },
     payments: { read: false, write: false, delete: false },
     team: { read: false, write: false, delete: false },
     settings: { read: false, write: false, delete: false },
@@ -689,13 +785,14 @@ export function Settings() {
         </p>
       </div>
 
-      <div className="flex gap-8 border-b border-[var(--border-soft)]">
+      <div className="flex gap-6 sm:gap-8 border-b border-[var(--border-soft)] overflow-x-auto whitespace-nowrap -mx-4 px-4 sm:mx-0 sm:px-0">
         {[
           "My Profile",
           "Workspace",
           ...(currentUser?.role === "admin" || currentUser?.is_superuser
             ? ["Billing & Plans", "Team", "Roles & Permissions"]
             : []),
+          ...(currentUser?.role === "admin" ? ["Deletion log"] : []),
         ].map((tab) => (
           <button
             key={tab}
@@ -724,22 +821,68 @@ export function Settings() {
             <h2 className="text-lg font-bold text-[var(--text-main)] mb-6 flex items-center gap-2">
               <Shield className="w-5 h-5" /> My Profile
             </h2>
-            <div className="mb-8">
-              <p className="text-sm text-[var(--text-muted)] font-medium mb-1">
-                Name
-              </p>
-              <p className="text-base font-bold text-[var(--text-main)]">
-                {currentUser?.first_name} {currentUser?.last_name}
-              </p>
-            </div>
-            <div className="mb-8">
-              <p className="text-sm text-[var(--text-muted)] font-medium mb-1">
-                Email
-              </p>
-              <p className="text-base font-bold text-[var(--text-main)]">
-                {currentUser?.email}
-              </p>
-            </div>
+            {/* Name and email can be changed here (issue 88). */}
+            <form onSubmit={handleSaveProfile} className="mb-8 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <label className="block">
+                  <span className="block text-sm font-medium text-[var(--text-muted)] mb-1">
+                    First name
+                  </span>
+                  <input
+                    value={profileForm.first_name}
+                    onChange={(e) =>
+                      setProfileForm({
+                        ...profileForm,
+                        first_name: e.target.value,
+                      })
+                    }
+                    required
+                    className="w-full px-3 py-2 border border-[var(--border-soft)] bg-[var(--bg-app)] text-[var(--text-main)] rounded-lg focus:outline-none focus:ring-brand-primary"
+                  />
+                </label>
+                <label className="block">
+                  <span className="block text-sm font-medium text-[var(--text-muted)] mb-1">
+                    Last name
+                  </span>
+                  <input
+                    value={profileForm.last_name}
+                    onChange={(e) =>
+                      setProfileForm({
+                        ...profileForm,
+                        last_name: e.target.value,
+                      })
+                    }
+                    className="w-full px-3 py-2 border border-[var(--border-soft)] bg-[var(--bg-app)] text-[var(--text-main)] rounded-lg focus:outline-none focus:ring-brand-primary"
+                  />
+                </label>
+              </div>
+              <label className="block">
+                <span className="block text-sm font-medium text-[var(--text-muted)] mb-1">
+                  Email (you sign in with this)
+                </span>
+                <input
+                  type="email"
+                  value={profileForm.email}
+                  onChange={(e) =>
+                    setProfileForm({ ...profileForm, email: e.target.value })
+                  }
+                  required
+                  className="w-full px-3 py-2 border border-[var(--border-soft)] bg-[var(--bg-app)] text-[var(--text-main)] rounded-lg focus:outline-none focus:ring-brand-primary"
+                />
+              </label>
+              <button
+                type="submit"
+                disabled={
+                  savingProfile ||
+                  (profileForm.first_name === (currentUser?.first_name || "") &&
+                    profileForm.last_name === (currentUser?.last_name || "") &&
+                    profileForm.email === (currentUser?.email || ""))
+                }
+                className="px-4 py-2 bg-brand-primary text-white font-bold rounded-xl hover:opacity-90 disabled:opacity-50"
+              >
+                {savingProfile ? "Saving..." : "Save profile"}
+              </button>
+            </form>
             <div className="pt-6 border-t border-[var(--border-soft)]">
               <h3 className="text-md font-bold text-[var(--text-main)] mb-4">
                 Change Password
@@ -779,9 +922,30 @@ export function Settings() {
                     className="w-full px-3 py-2 border border-[var(--border-soft)] bg-[var(--bg-app)] text-[var(--text-main)] rounded-lg focus:outline-none focus:ring-brand-primary"
                   />
                 </div>
+                <div>
+                  <label className="block text-sm font-medium text-[var(--text-muted)] mb-1">
+                    New password again
+                  </label>
+                  <input
+                    type="password"
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    required
+                    className="w-full px-3 py-2 border border-[var(--border-soft)] bg-[var(--bg-app)] text-[var(--text-main)] rounded-lg focus:outline-none focus:ring-brand-primary"
+                  />
+                  {confirmNewPassword &&
+                    confirmNewPassword !== myProfilePassword.new_password && (
+                      <p className="mt-1 text-xs text-rose-500">
+                        The two new passwords don&apos;t match.
+                      </p>
+                    )}
+                </div>
                 <button
                   type="submit"
-                  disabled={isChangingPassword}
+                  disabled={
+                    isChangingPassword ||
+                    confirmNewPassword !== myProfilePassword.new_password
+                  }
                   className="px-4 py-2 bg-brand-primary text-white font-bold rounded-xl hover:opacity-90 disabled:opacity-50"
                 >
                   {isChangingPassword ? "Updating..." : "Update Password"}
@@ -1539,6 +1703,8 @@ export function Settings() {
         </div>
       )}
 
+      {activeTab === "Deletion log" && <DeletionLog />}
+
       {activeTab === "Roles & Permissions" && (
         <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-soft)] shadow-sm p-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
           <div className="flex items-center justify-between mb-6">
@@ -1713,7 +1879,7 @@ export function Settings() {
                           } hover:bg-brand-primary/5 transition-colors`}
                         >
                           <div className="px-4 py-3 text-sm font-medium text-[var(--text-main)] capitalize">
-                            {mod === "validator_app" ? "Validator" : mod}
+                            {MODULE_LABELS[mod] || mod}
                           </div>
                           {(["read", "write", "delete"] as const).map(
                             (action) => (
@@ -1925,11 +2091,15 @@ export function Settings() {
 
                 <div>
                   <label className="block text-sm font-medium text-[var(--text-muted)] mb-1">
-                    Temporary Password
+                    Password (optional)
                   </label>
+                  <p className="text-xs text-[var(--text-muted)] mb-1.5">
+                    Leave it empty and we&apos;ll email them a link to choose
+                    their own.
+                  </p>
                   <input
-                    required
                     type="password"
+                    autoComplete="new-password"
                     value={newUser.password}
                     onChange={(e) =>
                       setNewUser({ ...newUser, password: e.target.value })
@@ -1975,8 +2145,7 @@ export function Settings() {
                   disabled={
                     !newUser.first_name?.trim() ||
                     !newUser.last_name?.trim() ||
-                    !newUser.email?.trim() ||
-                    !newUser.password
+                    !newUser.email?.trim()
                   }
                   className="px-5 py-2.5 bg-brand-primary text-brand-accent font-medium rounded-xl hover:opacity-90 transition-opacity shadow-sm shadow-brand-primary/20 disabled:opacity-50 disabled:cursor-not-allowed"
                 >

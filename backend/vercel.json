@@ -17,6 +17,10 @@
     {
       "path": "/api/reports/cron/annual/",
       "schedule": "10 0 1,2 1 *"
+    },
+    {
+      "path": "/api/inventory/cron/store-flow/",
+      "schedule": "0 7 * * *"
     }
   ]
 }

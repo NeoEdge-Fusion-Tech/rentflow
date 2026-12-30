@@ -1,3 +1,5 @@
+import { ProductPhoto } from "../components/ProductPhoto";
+import { cn } from "@/src/utils";
 import React, { useState, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
@@ -42,9 +44,23 @@ export function PublicRentals() {
   const [showAllCategories, setShowAllCategories] = useState(false);
   const [showMobileFilters, setShowMobileFilters] = useState(false);
 
+  // The cart survives a reload and "Back to rentals" (S5).
+  const cartKey = `neoops-cart-${storeIdentifier}`;
   const [cart, setCart] = useState<
     { product: any; unit: any; quantity: number }[]
-  >([]);
+  >(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(cartKey) || "[]");
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    sessionStorage.setItem(cartKey, JSON.stringify(cart));
+  }, [cart, cartKey]);
+  const [storeMissing, setStoreMissing] = useState(false);
+  const [lostEmail, setLostEmail] = useState("");
+  const [lostSent, setLostSent] = useState("");
   const [selectedProduct, setSelectedProduct] = useState<any | null>(null);
   const [showToast, setShowToast] = useState(false);
 
@@ -79,8 +95,10 @@ export function PublicRentals() {
       ]);
       setProducts(productsRes.data.results || productsRes.data);
       setSettings(settingsRes.data);
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      // A wrong store link says so, rather than looking like an empty shop (S9).
+      if (e?.response?.status === 404) setStoreMissing(true);
     } finally {
       setLoading(false);
     }
@@ -187,6 +205,39 @@ export function PublicRentals() {
         )
         .filter((item) => item.quantity > 0),
     );
+  };
+
+  // Type a quantity instead of tapping 100 times (S20).
+  const setCartQuantity = (unit: any, value: number) => {
+    const max =
+      unit.quantity_available !== undefined
+        ? Number(unit.quantity_available)
+        : Infinity;
+    const qty = Math.max(0, Math.min(max, Math.floor(value) || 0));
+    setCart((prev) =>
+      prev
+        .map((item) =>
+          item.unit.product_unit_id === unit.product_unit_id
+            ? { ...item, quantity: qty }
+            : item,
+        )
+        .filter((item) => item.quantity > 0),
+    );
+  };
+
+  const sendLostLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lostEmail.trim()) return;
+    const baseUrl = import.meta.env.VITE_API_URL || "http://localhost:8000/api";
+    try {
+      const res = await axios.post(
+        `${baseUrl}/public/organizations/${storeIdentifier}/resend-link/`,
+        { email: lostEmail.trim() },
+      );
+      setLostSent(res.data.message);
+    } catch {
+      setLostSent("We couldn't send it just now. Please try again.");
+    }
   };
 
   const handleCheckout = () => {
@@ -480,7 +531,23 @@ export function PublicRentals() {
 
           {/* Products */}
           <div className="flex-1 min-w-0">
-            {loading ? (
+            {storeMissing ? (
+              <div className="text-center py-16 sm:py-24 px-6 bg-[var(--bg-surface)] rounded-3xl border border-[var(--border-soft)] shadow-sm">
+                <h2 className="text-2xl font-bold text-[var(--text-main)] mb-2">
+                  Store not found
+                </h2>
+                <p className="text-[var(--text-muted)] max-w-md mx-auto">
+                  This link doesn't match any store. Check the link with the
+                  business, or browse the marketplace.
+                </p>
+                <a
+                  href="/marketplace"
+                  className="inline-block mt-6 px-5 py-2.5 rounded-xl bg-brand-primary text-[var(--text-on-brand)] font-bold"
+                >
+                  Go to the marketplace
+                </a>
+              </div>
+            ) : loading ? (
               <div className="flex flex-col items-center justify-center py-20">
                 <div className="w-12 h-12 border-4 border-[var(--border-soft)] border-t-brand-primary rounded-full animate-spin"></div>
                 <p className="mt-4 text-[var(--text-muted)] font-medium animate-pulse">
@@ -521,17 +588,10 @@ export function PublicRentals() {
                       className="bg-[var(--bg-surface)] rounded-3xl overflow-hidden hover:shadow-2xl transition-all duration-300 group cursor-pointer border border-[var(--border-soft)] flex flex-col h-full hover:-translate-y-1"
                     >
                       <div className="aspect-[4/3] bg-[var(--bg-app)] relative overflow-hidden">
-                        <img
-                          src={
-                            product.image ||
-                            `https://picsum.photos/seed/${product.product_id}/600/450`
-                          }
+                        <ProductPhoto
+                          src={product.image}
                           alt={product.name}
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700 ease-out"
-                          onError={(e) => {
-                            (e.target as HTMLImageElement).src =
-                              "https://placehold.co/600x450/f8fafc/94a3b8?text=Product";
-                          }}
                         />
                         {!inStock && (
                           <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider bg-rose-500 text-white">
@@ -555,11 +615,18 @@ export function PublicRentals() {
 
                         <div className="flex items-end justify-between gap-3 mt-auto pt-4 border-t border-[var(--border-soft)]">
                           <div className="min-w-0">
-                            <p className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider mb-1">
-                              Starting from
-                            </p>
+                            {Number(price) > 0 && (
+                              <p className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider mb-1">
+                                Starting from
+                              </p>
+                            )}
                             <p
-                              className="font-black text-xl sm:text-2xl text-[var(--text-main)] leading-none truncate"
+                              className={cn(
+                                "font-black text-[var(--text-main)] leading-tight",
+                                Number(price) > 0
+                                  ? "text-xl sm:text-2xl truncate"
+                                  : "text-base",
+                              )}
                               style={{ fontFamily: "'Noto Sans', sans-serif" }}
                             >
                               {formatPrice(product, price)}
@@ -574,6 +641,46 @@ export function PublicRentals() {
                   );
                 })}
               </div>
+            )}
+            {!storeMissing && (
+              <form
+                onSubmit={sendLostLink}
+                className="mt-10 bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-2xl p-5 flex flex-col sm:flex-row sm:items-end gap-3"
+              >
+                <div className="flex-1">
+                  <label
+                    htmlFor="lost-link-email"
+                    className="block text-sm font-bold text-[var(--text-main)]"
+                  >
+                    Already sent a request? Lost your booking link?
+                  </label>
+                  <p className="text-xs text-[var(--text-muted)] mb-2">
+                    Type the email you used and we'll send the link again.
+                  </p>
+                  <input
+                    id="lost-link-email"
+                    type="email"
+                    value={lostEmail}
+                    onChange={(e) => setLostEmail(e.target.value)}
+                    placeholder="ada@example.com"
+                    className="w-full border border-[var(--border-soft)] rounded-xl p-2.5 text-sm bg-[var(--bg-app)] text-[var(--text-main)]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="px-4 py-2.5 rounded-xl border border-[var(--border-soft)] font-bold text-sm text-[var(--text-main)] hover:bg-[var(--bg-app)]"
+                >
+                  Send my link
+                </button>
+                {lostSent && (
+                  <p
+                    role="status"
+                    className="text-xs text-[var(--text-muted)] sm:basis-full"
+                  >
+                    {lostSent}
+                  </p>
+                )}
+              </form>
             )}
           </div>
         </div>
@@ -629,17 +736,10 @@ export function PublicRentals() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="w-full md:w-1/2 h-44 sm:h-64 md:h-auto bg-[var(--bg-app)] relative shrink-0">
-              <img
-                src={
-                  selectedProduct.image ||
-                  `https://picsum.photos/seed/${selectedProduct.product_id}/800/800`
-                }
+              <ProductPhoto
+                src={selectedProduct.image}
                 alt={selectedProduct.name}
                 className="w-full h-full object-cover"
-                onError={(e) => {
-                  (e.target as HTMLImageElement).src =
-                    "https://placehold.co/800x800/f8fafc/94a3b8?text=Product";
-                }}
               />
               <button
                 onClick={() => setSelectedProduct(null)}
@@ -755,9 +855,25 @@ export function PublicRentals() {
                                 >
                                   <Minus className="w-4 h-4" />
                                 </button>
-                                <span className="min-w-[2.25rem] text-center text-sm font-bold text-[var(--text-main)] tabular-nums">
-                                  {cartItem.quantity}
-                                </span>
+                                <input
+                                  type="number"
+                                  inputMode="numeric"
+                                  min={0}
+                                  max={
+                                    unit.quantity_available !== undefined
+                                      ? Number(unit.quantity_available)
+                                      : undefined
+                                  }
+                                  value={cartItem.quantity}
+                                  onChange={(e) =>
+                                    setCartQuantity(
+                                      unit,
+                                      Number(e.target.value),
+                                    )
+                                  }
+                                  aria-label="Quantity"
+                                  className="w-14 text-center text-sm font-bold text-[var(--text-main)] tabular-nums bg-transparent border border-[var(--border-soft)] rounded-lg py-1"
+                                />
                                 <button
                                   type="button"
                                   onClick={() =>

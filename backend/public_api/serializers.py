@@ -1,16 +1,45 @@
 from rest_framework import serializers
 from inventory.models import Product, OrganizationBookingSettings, Booking, BookingItem
 from inventory.models import MarketplaceTag
-from inventory.serializers import ProductUnitSerializer, MarketplaceTagBriefSerializer
+from inventory.models import ProductUnit
+from inventory.serializers import MarketplaceTagBriefSerializer
 from inventory.booking_rules import normalize_days, schedule_errors
+
+
+class ProductUnitSerializer(serializers.ModelSerializer):
+    """What a customer may see about a unit: never cost prices."""
+
+    class Meta:
+        model = ProductUnit
+        fields = [
+            "product_unit_id",
+            "name",
+            "unit_type",
+            "serial_number",
+            "status",
+            "description",
+            "image",
+            "rental_price",
+            "unit",
+            "quantity",
+            "quantity_available",
+        ]
+        read_only_fields = fields
+
+
+def store_name(org):
+    """One business name everywhere a customer looks (S8): the store's
+    own name if the owner set one, else the company name."""
+    if org is None:
+        return ""
+    settings = getattr(org, "booking_settings", None)
+    return (getattr(settings, "storefront_name", "") or "").strip() or org.name
 
 
 class GlobalMarketplaceProductSerializer(serializers.ModelSerializer):
     category_name = serializers.CharField(source="category.name", read_only=True)
     organization_id = serializers.IntegerField(source="organization.id", read_only=True)
-    organization_name = serializers.CharField(
-        source="organization.name", read_only=True
-    )
+    organization_name = serializers.SerializerMethodField()
     organization_logo = serializers.SerializerMethodField()
     units = ProductUnitSerializer(many=True, read_only=True)
     marketplace_tags = serializers.SerializerMethodField()
@@ -33,8 +62,8 @@ class GlobalMarketplaceProductSerializer(serializers.ModelSerializer):
             "name",
             "slug",
             "description",
+            "image",
             "total_quantity_good_condition_available",
-            "total_cost_price",
             "units",
             "available_for_rental",
             "organization_id",
@@ -110,6 +139,9 @@ class GlobalMarketplaceProductSerializer(serializers.ModelSerializer):
             [t for t in obj.marketplace_tags.all() if t.is_active], many=True
         ).data
 
+    def get_organization_name(self, obj):
+        return store_name(obj.organization)
+
     def get_organization_logo(self, obj):
         if obj.organization and obj.organization.company_logo:
             request = self.context.get("request")
@@ -121,9 +153,7 @@ class GlobalMarketplaceProductSerializer(serializers.ModelSerializer):
 
 class PublicProductSerializer(serializers.ModelSerializer):
     category_name = serializers.CharField(source="category.name", read_only=True)
-    organization_name = serializers.CharField(
-        source="organization.name", read_only=True
-    )
+    organization_name = serializers.SerializerMethodField()
     organization_logo = serializers.SerializerMethodField()
     units = ProductUnitSerializer(many=True, read_only=True)
     currency_code = serializers.SerializerMethodField()
@@ -141,7 +171,6 @@ class PublicProductSerializer(serializers.ModelSerializer):
             "description",
             "image",
             "total_quantity_good_condition_available",
-            "total_cost_price",
             "units",
             "available_for_rental",
             "organization_name",
@@ -167,6 +196,9 @@ class PublicProductSerializer(serializers.ModelSerializer):
     def get_quantity_available(self, obj):
         return sum((u.quantity_available or 0) for u in obj.units.all())
 
+    def get_organization_name(self, obj):
+        return store_name(obj.organization)
+
     def get_organization_logo(self, obj):
         if obj.organization and obj.organization.company_logo:
             request = self.context.get("request")
@@ -177,9 +209,7 @@ class PublicProductSerializer(serializers.ModelSerializer):
 
 
 class PublicBookingSettingsSerializer(serializers.ModelSerializer):
-    organization_name = serializers.CharField(
-        source="organization.name", read_only=True
-    )
+    organization_name = serializers.SerializerMethodField()
     timezone = serializers.CharField(source="organization.timezone", read_only=True)
     organization_logo = serializers.SerializerMethodField()
 
@@ -197,6 +227,9 @@ class PublicBookingSettingsSerializer(serializers.ModelSerializer):
             "online_payments_enabled",
             "deposit_percent",
         ]
+
+    def get_organization_name(self, obj):
+        return store_name(obj.organization)
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -222,13 +255,30 @@ class PublicBookingItemRequestSerializer(serializers.Serializer):
 
 class PublicBookingRequestSerializer(serializers.ModelSerializer):
     items = PublicBookingItemRequestSerializer(many=True, write_only=True)
-    email = serializers.EmailField(write_only=True)
-    # Pay the deposit online now (else it's a plain request).
+    # Name and phone are enough; email is optional, for updates.
+    email = serializers.EmailField(write_only=True, required=False, allow_blank=True)
+    contact_name = serializers.CharField(max_length=255)
+    contact_phone = serializers.CharField(max_length=50)
+    # Optional, for event hires (S7): used for the title and checked against
+    # the hire dates (S4).
+    event_name = serializers.CharField(
+        write_only=True, required=False, allow_blank=True, max_length=200
+    )
+    event_date = serializers.DateTimeField(
+        write_only=True, required=False, allow_null=True
+    )
+    # Ignored: paying comes after the owner accepts (kept so old pages work).
     pay_now = serializers.BooleanField(write_only=True, required=False, default=False)
     # Where Paystack should send the guest back to (must be our frontend).
     return_url = serializers.URLField(write_only=True, required=False, allow_blank=True)
 
-    DATETIME_FIELDS = ("setup_date", "set_down_date", "pickup_date", "return_date")
+    DATETIME_FIELDS = (
+        "setup_date",
+        "set_down_date",
+        "pickup_date",
+        "return_date",
+        "event_date",
+    )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -259,6 +309,8 @@ class PublicBookingRequestSerializer(serializers.ModelSerializer):
             "items",
             "pay_now",
             "return_url",
+            "event_name",
+            "event_date",
         ]
 
     def validate_items(self, value):
@@ -271,6 +323,18 @@ class PublicBookingRequestSerializer(serializers.ModelSerializer):
         if setup and set_down and set_down <= setup:
             raise serializers.ValidationError(
                 {"set_down_date": "Set down must be after setup."}
+            )
+
+        start = attrs.get("pickup_date") or setup
+        end = attrs.get("return_date") or set_down
+        if not start or not end:
+            raise serializers.ValidationError(
+                {"setup_date": "Please choose when the hire starts and ends."}
+            )
+        event_date = attrs.get("event_date")
+        if event_date and not (start <= event_date <= end):
+            raise serializers.ValidationError(
+                {"event_date": "The event date must be within the hire dates."}
             )
 
         settings = self.context.get("booking_settings")

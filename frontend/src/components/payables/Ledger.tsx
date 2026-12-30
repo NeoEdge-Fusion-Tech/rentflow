@@ -174,6 +174,40 @@ export function DebtList({
               <p className="text-[11px] text-[var(--text-muted)]">
                 {niceDate(d.date)} · {debtSubtitle(d)}
               </p>
+              {!closed && d.pay_by && (
+                <p
+                  className={cn(
+                    "text-[11px] font-bold",
+                    (d.days_late || 0) > 0
+                      ? "text-rose-600"
+                      : "text-[var(--text-muted)]",
+                  )}
+                >
+                  {(d.days_late || 0) > 0
+                    ? `${d.days_late} day${
+                        d.days_late === 1 ? "" : "s"
+                      } late · was due ${niceDate(d.pay_by)}`
+                    : `Pay by ${niceDate(d.pay_by)}`}
+                </p>
+              )}
+              {!closed && d.schedule && (
+                <div className="mt-1 space-y-0.5">
+                  {d.schedule.map((s) => (
+                    <p
+                      key={s.label}
+                      className={cn(
+                        "text-[11px]",
+                        Number(s.outstanding) > 0
+                          ? "text-[var(--text-main)]"
+                          : "text-[var(--text-muted)] line-through",
+                      )}
+                    >
+                      {s.label}: {fmtMoney(sym, s.amount)}
+                      {s.due && ` · by ${niceDate(s.due)}`}
+                    </p>
+                  ))}
+                </div>
+              )}
               <div className="mt-1 flex items-center gap-1">
                 <DebtStatusBadge
                   status={d.status}

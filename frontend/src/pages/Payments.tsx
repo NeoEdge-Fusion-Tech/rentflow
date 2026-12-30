@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   CreditCard,
   Search,
@@ -25,6 +25,9 @@ export function Payments() {
   const currencySymbol = localStorage.getItem("currencySymbol") || "$";
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(8);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const navigate = useNavigate();
 
   const formatCurrency = (amount: number | string, overrideSymbol?: string) => {
     // If a currency symbol is not provided, we try to grab it from local state if available.
@@ -32,9 +35,6 @@ export function Payments() {
     let sym = overrideSymbol || "";
     try {
       sym = sym || currencySymbol || "";
-    } catch (e) {}
-    try {
-      sym = sym || defaultCurrencySymbol || "";
     } catch (e) {}
 
     const isRWF =
@@ -64,6 +64,63 @@ export function Payments() {
     }
   };
 
+  // Search and Status work on the loaded payments (issue 93).
+  const q = search.trim().toLowerCase().replace(/^#/, "");
+  const shown = payments.filter(
+    (p) =>
+      (statusFilter === "all" || p.status === statusFilter) &&
+      (!q ||
+        [
+          p.payment_id,
+          p.booking_ref,
+          p.invoice_number,
+          p.client_name,
+          p.method,
+          p.amount,
+        ]
+          .filter((v) => v !== null && v !== undefined)
+          .some((v) => String(v).toLowerCase().includes(q))),
+  );
+
+  const exportCsv = () => {
+    const header = [
+      "Payment",
+      "Booking",
+      "Invoice",
+      "Client",
+      "Amount",
+      "Currency",
+      "Status",
+      "Method",
+      "Date",
+    ];
+    const cell = (v: any) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const rows = shown.map((p) =>
+      [
+        p.payment_id,
+        p.booking_ref,
+        p.invoice_number,
+        p.client_name,
+        p.amount,
+        p.currency_symbol || currencySymbol,
+        p.status,
+        p.method,
+        p.payment_date,
+      ]
+        .map(cell)
+        .join(","),
+    );
+    const blob = new Blob([[header.join(","), ...rows].join("\n")], {
+      type: "text/csv;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `payments-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -76,11 +133,18 @@ export function Payments() {
           </p>
         </div>
         <div className="flex gap-2">
-          <button className="flex items-center justify-center gap-2 bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] px-4 py-2.5 rounded-xl font-medium hover:bg-[var(--bg-app)] transition-colors">
+          <button
+            onClick={exportCsv}
+            disabled={shown.length === 0}
+            className="flex items-center justify-center gap-2 bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] px-4 py-2.5 rounded-xl font-medium hover:bg-[var(--bg-app)] transition-colors disabled:opacity-50"
+          >
             <Download className="w-5 h-5" />
             Export CSV
           </button>
-          <button className="flex items-center justify-center gap-2 bg-brand-primary text-brand-accent px-4 py-2.5 rounded-xl font-bold hover:opacity-90 transition-colors shadow-sm shadow-brand-primary/20">
+          <button
+            onClick={() => navigate("/invoices/new")}
+            className="flex items-center justify-center gap-2 bg-brand-primary text-brand-accent px-4 py-2.5 rounded-xl font-bold hover:opacity-90 transition-colors shadow-sm shadow-brand-primary/20"
+          >
             <FileText className="w-5 h-5" />
             Generate Invoice
           </button>
@@ -149,13 +213,32 @@ export function Payments() {
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-[var(--text-muted)]" />
             <input
               type="text"
-              placeholder="Search by transaction ID, client..."
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setCurrentPage(1);
+              }}
+              placeholder="Search by payment, booking, invoice or client…"
               className="w-full pl-10 pr-4 py-2 bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl outline-none focus:ring-2 focus:ring-brand-primary/10 focus:border-brand-primary transition-all"
             />
           </div>
-          <button className="flex items-center gap-2 px-4 py-2 border border-[var(--border-soft)] rounded-xl text-[var(--text-main)] hover:bg-[var(--bg-app)] font-medium transition-colors shrink-0">
-            <Filter className="w-4 h-4" /> Status
-          </button>
+          <label className="flex items-center gap-2 px-3 py-2 border border-[var(--border-soft)] rounded-xl text-[var(--text-main)] font-medium shrink-0">
+            <Filter className="w-4 h-4" />
+            <span className="sr-only">Status</span>
+            <select
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setCurrentPage(1);
+              }}
+              className="bg-transparent outline-none text-sm"
+            >
+              <option value="all">All statuses</option>
+              <option value="completed">Completed</option>
+              <option value="pending">Pending</option>
+              <option value="failed">Failed</option>
+            </select>
+          </label>
         </div>
 
         {/* Desktop table */}
@@ -193,7 +276,7 @@ export function Payments() {
                     Loading payments...
                   </td>
                 </tr>
-              ) : payments.length === 0 ? (
+              ) : shown.length === 0 ? (
                 <tr>
                   <td
                     colSpan={6}
@@ -205,7 +288,7 @@ export function Payments() {
                   </td>
                 </tr>
               ) : (
-                payments
+                shown
                   .slice(
                     (currentPage - 1) * itemsPerPage,
                     currentPage * itemsPerPage,
@@ -299,14 +382,14 @@ export function Payments() {
             <div className="p-8 text-center text-[var(--text-muted)]">
               Loading payments...
             </div>
-          ) : payments.length === 0 ? (
+          ) : shown.length === 0 ? (
             <div className="p-8 text-center text-[var(--text-muted)]">
               {loadError
                 ? "Payments couldn't be loaded."
                 : "No payments found."}
             </div>
           ) : (
-            payments
+            shown
               .slice(
                 (currentPage - 1) * itemsPerPage,
                 currentPage * itemsPerPage,
@@ -371,9 +454,9 @@ export function Payments() {
         {/* Pagination */}
         <div className="px-4 py-4 border-t border-[var(--border-soft)] flex items-center justify-between">
           <p className="text-xs sm:text-sm text-[var(--text-muted)]">
-            {payments.length === 0 ? 0 : (currentPage - 1) * itemsPerPage + 1}–
-            {Math.min(currentPage * itemsPerPage, payments.length)} of{" "}
-            {payments.length}
+            {shown.length === 0 ? 0 : (currentPage - 1) * itemsPerPage + 1}–
+            {Math.min(currentPage * itemsPerPage, shown.length)} of{" "}
+            {shown.length}
           </p>
           <div className="flex items-center gap-2">
             <button
@@ -386,13 +469,13 @@ export function Payments() {
             <button
               onClick={() =>
                 setCurrentPage((p) =>
-                  Math.min(Math.ceil(payments.length / itemsPerPage), p + 1),
+                  Math.min(Math.ceil(shown.length / itemsPerPage), p + 1),
                 )
               }
               className="p-2 border border-[var(--border-soft)] rounded-lg text-[var(--text-main)] hover:bg-[var(--bg-app)] disabled:opacity-50"
               disabled={
-                currentPage === Math.ceil(payments.length / itemsPerPage) ||
-                payments.length === 0
+                currentPage === Math.ceil(shown.length / itemsPerPage) ||
+                shown.length === 0
               }
             >
               <ChevronRight className="w-4 h-4" />

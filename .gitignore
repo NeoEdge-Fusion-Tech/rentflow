@@ -94,3 +94,5 @@ backend/staticfiles/
 htmlcov/
 .mypy_cache/
 .vscode/
+
+developer-pack/

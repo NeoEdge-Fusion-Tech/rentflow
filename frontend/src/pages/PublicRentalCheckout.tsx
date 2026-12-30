@@ -4,10 +4,6 @@ import { ShoppingBag, ArrowLeft, CheckCircle, Clock } from "lucide-react";
 import axios from "axios";
 import { formatPrice } from "../components/StoreFilters";
 import {
-  BookingConfirmation,
-  Confirmation,
-} from "../components/BookingConfirmation";
-import {
   OpeningHours,
   openingStatus,
   checkBookingTime,
@@ -21,19 +17,58 @@ const toISO = (value: string) => {
   return isNaN(t) ? value : new Date(t).toISOString();
 };
 
+// When the shop must reply by, worked out as the server does
+// (backend/inventory/store_flow.py): 24 hours, or 4 if the hire starts
+// within 3 days, never ending between 8pm and 8am (moved to 8am).
+function replyBy(hireStart: number, tz?: string): string {
+  const now = Date.now();
+  const short = !isNaN(hireStart) && hireStart - now < 3 * 86400000;
+  if (!short) return "";
+  let end = now + 4 * 3600000;
+  const hourIn = (t: number) =>
+    Number(
+      new Intl.DateTimeFormat("en-GB", {
+        hour: "numeric",
+        hourCycle: "h23",
+        timeZone: tz || undefined,
+      }).format(new Date(t)),
+    );
+  let guard = 0;
+  while ((hourIn(end) >= 20 || hourIn(end) < 8) && guard++ < 13) {
+    end += 3600000;
+  }
+  return new Date(end).toLocaleString(undefined, {
+    weekday: "short",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: tz || undefined,
+  });
+}
+
 export function PublicRentalCheckout() {
   const { org_id, identifier } = useParams();
   const storeIdentifier = identifier || org_id;
   const location = useLocation();
   const navigate = useNavigate();
-  const cart = location.state?.cart || [];
+  // From the store page, or saved there if this page was reloaded (S5).
+  const cart =
+    location.state?.cart ||
+    (() => {
+      try {
+        return JSON.parse(
+          sessionStorage.getItem(`neoops-cart-${storeIdentifier}`) || "[]",
+        );
+      } catch {
+        return [];
+      }
+    })();
 
   const [loading, setLoading] = useState(false);
-  const [success, setSuccess] = useState(false);
-  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
-  const [notice, setNotice] = useState("");
-  // Which button submitted the form.
-  const [payMode, setPayMode] = useState<"pay" | "request">("pay");
+  const [sent, setSent] = useState<{
+    booking_id: number;
+    reply_by_text: string;
+    emailed: boolean;
+  } | null>(null);
   const [settings, setSettings] = useState<any>(null);
 
   const [formData, setFormData] = useState({
@@ -41,7 +76,7 @@ export function PublicRentalCheckout() {
     email: "",
     contact_phone: "",
     event_name: "",
-    event_type: "corporate",
+    event_type: "",
     country: "Nigeria",
     city: "",
     address: "",
@@ -94,10 +129,14 @@ export function PublicRentalCheckout() {
     formData.setup_date_part,
     formData.setup_time_part,
   );
-  const eventDateTime = combineDateTime(
-    formData.event_date_part,
-    formData.event_time_part,
-  );
+  // The event date is optional (not every hire is an event); a date with
+  // no time means midday.
+  const eventDateTime = formData.event_date_part
+    ? combineDateTime(
+        formData.event_date_part,
+        formData.event_time_part || "12:00",
+      )
+    : "";
   const setDownDateTime = combineDateTime(
     formData.set_down_date_part,
     formData.set_down_time_part,
@@ -111,25 +150,31 @@ export function PublicRentalCheckout() {
         ? "Set down must be after setup."
         : ""),
   };
+  const eventError =
+    eventDateTime &&
+    setupDateTime &&
+    setDownDateTime &&
+    (eventDateTime < setupDateTime || eventDateTime > setDownDateTime)
+      ? "The event date must be within the hire dates."
+      : "";
   const notAccepting = settings && !settings.is_accepting_requests;
-  const isFormValid = Boolean(
-    formData.contact_name.trim() &&
-      formData.email.trim() &&
-      formData.contact_phone.trim() &&
-      formData.event_name.trim() &&
-      formData.city.trim() &&
-      formData.address.trim() &&
-      setupDateTime &&
-      eventDateTime &&
-      setDownDateTime &&
-      !dateErrors.setup_date &&
-      !dateErrors.set_down_date,
-  );
+  // What's still needed, so a grey button always says why (S6).
+  const missing = [
+    !formData.contact_name.trim() && "your name",
+    !formData.contact_phone.trim() && "a phone number",
+    !setupDateTime && "when the hire starts",
+    !setDownDateTime && "when it ends",
+    (dateErrors.setup_date || dateErrors.set_down_date || eventError) &&
+      "a fix to the dates (see the red note)",
+  ].filter(Boolean) as string[];
+  const isFormValid = missing.length === 0;
+  const shopName =
+    settings?.storefront_name || settings?.organization_name || "The business";
+  const shortReply = replyBy(toInstant(setupDateTime), settings?.timezone);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isFormValid || notAccepting) return;
-    const payNow = canPayOnline && payMode === "pay";
+    if (!isFormValid || notAccepting || loading) return;
     setLoading(true);
     try {
       const baseUrl =
@@ -147,32 +192,20 @@ export function PublicRentalCheckout() {
         // Send real instants so the vendor reads them in its own time zone.
         setup_date: toISO(setupDateTime),
         set_down_date: toISO(setDownDateTime),
-        event_date: toISO(eventDateTime),
+        event_date: eventDateTime ? toISO(eventDateTime) : null,
         note_for_org: formData.note_for_org.trim(),
         items: cart.map((item: any) => ({
           product_unit_id: item.unit.product_unit_id,
           quantity_booked: item.quantity,
         })),
-        pay_now: payNow,
-        // Paystack sends the guest back here to confirm the payment.
-        return_url: `${window.location.origin}/public/store/${storeIdentifier}/payment/complete`,
       };
 
       const res = await axios.post(
         `${baseUrl}/public/organizations/${storeIdentifier}/booking-requests/`,
         payload,
       );
-      if (res.data.authorization_url) {
-        window.location.href = res.data.authorization_url;
-        return;
-      }
-      if (res.data.payment_error) {
-        setNotice(
-          "Online payment couldn't start, so your request was sent without payment. The vendor will contact you.",
-        );
-      }
-      setConfirmation(res.data.confirmation || null);
-      setSuccess(true);
+      sessionStorage.removeItem(`neoops-cart-${storeIdentifier}`);
+      setSent(res.data);
     } catch (e: any) {
       console.error(e);
       const data = e.response?.data;
@@ -188,12 +221,6 @@ export function PublicRentalCheckout() {
       setLoading(false);
     }
   };
-
-  const canPayOnline = Boolean(settings?.online_payments_enabled);
-  const depositPercent = Math.min(
-    100,
-    Math.max(1, Number(settings?.deposit_percent) || 100),
-  );
 
   const currencySymbol: string | undefined = cart.find(
     (item: any) => item.product?.currency_symbol,
@@ -214,38 +241,35 @@ export function PublicRentalCheckout() {
     0,
   );
 
-  if (success && confirmation) {
-    return (
-      <BookingConfirmation
-        data={confirmation}
-        paid={false}
-        notice={notice}
-        onDone={() => navigate(`/public/store/${storeIdentifier}`)}
-        doneLabel="Back to rentals"
-      />
-    );
-  }
-
-  if (success) {
+  if (sent) {
     return (
       <div className="min-h-screen bg-[var(--bg-app)] flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-[var(--bg-surface)] rounded-2xl p-8 text-center shadow-xl">
+        <div className="max-w-md w-full bg-[var(--bg-surface)] rounded-2xl p-8 text-center shadow-xl border border-[var(--border-soft)]">
           <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-6">
-            <CheckCircle className="w-8 h-8 text-green-500" />
+            <CheckCircle className="w-8 h-8 text-green-600" />
           </div>
           <h2 className="text-2xl font-bold text-[var(--text-main)] mb-2">
-            Request Received!
+            Request sent
           </h2>
-          <p className="text-[var(--text-muted)] mb-8">
-            Thank you for your rental request. We have noted your request and
-            will reach out to you shortly with a formal quotation and next
-            steps.
+          <p className="text-[var(--text-muted)] mb-2">
+            Your booking number is{" "}
+            <strong className="text-[var(--text-main)]">
+              #{sent.booking_id}
+            </strong>
+            .
+          </p>
+          <p className="text-[var(--text-muted)] mb-6">
+            {shopName} will reply by {sent.reply_by_text}. You won't pay
+            anything until they accept.{" "}
+            {sent.emailed
+              ? "We've emailed you a private link to follow your booking."
+              : `${shopName} will contact you by phone or WhatsApp.`}
           </p>
           <button
             onClick={() => navigate(`/public/store/${storeIdentifier}`)}
             className="w-full py-3 bg-brand-primary text-[var(--text-on-brand)] rounded-xl font-bold hover:opacity-90 transition-opacity"
           >
-            Return to Rentals
+            Back to the store
           </button>
         </div>
       </div>
@@ -287,21 +311,23 @@ export function PublicRentalCheckout() {
                       value={formData.contact_name}
                       onChange={handleChange}
                       className="w-full border border-[var(--border-soft)] rounded-xl p-3 outline-none text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:border-brand-primary focus:ring-1 focus:ring-brand-primary transition-all bg-[var(--bg-app)]"
-                      placeholder="John Doe"
+                      placeholder="Ada Obi"
                     />
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-[var(--text-main)] mb-1">
-                      Email Address *
+                      Email{" "}
+                      <span className="text-[var(--text-muted)] font-normal">
+                        (optional, for updates)
+                      </span>
                     </label>
                     <input
-                      required
                       type="email"
                       name="email"
                       value={formData.email}
                       onChange={handleChange}
                       className="w-full border border-[var(--border-soft)] rounded-xl p-3 outline-none text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:border-brand-primary focus:ring-1 focus:ring-brand-primary transition-all bg-[var(--bg-app)]"
-                      placeholder="john@example.com"
+                      placeholder="ada@example.com"
                     />
                   </div>
                   <div>
@@ -315,34 +341,39 @@ export function PublicRentalCheckout() {
                       value={formData.contact_phone}
                       onChange={handleChange}
                       className="w-full border border-[var(--border-soft)] rounded-xl p-3 outline-none text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:border-brand-primary focus:ring-1 focus:ring-brand-primary transition-all bg-[var(--bg-app)]"
-                      placeholder="+1 234 567 890"
+                      placeholder="0801 234 5678"
                     />
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-[var(--text-main)] mb-1">
-                      Event Name *
+                      Event name{" "}
+                      <span className="text-[var(--text-muted)] font-normal">
+                        (optional)
+                      </span>
                     </label>
                     <input
-                      required
                       type="text"
                       name="event_name"
                       value={formData.event_name}
                       onChange={handleChange}
                       className="w-full border border-[var(--border-soft)] rounded-xl p-3 outline-none text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:border-brand-primary focus:ring-1 focus:ring-brand-primary transition-all bg-[var(--bg-app)]"
-                      placeholder="Annual Gala 2026"
+                      placeholder="e.g. Ada's wedding"
                     />
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-[var(--text-main)] mb-1">
-                      Event Type *
+                      What is it for?{" "}
+                      <span className="text-[var(--text-muted)] font-normal">
+                        (optional)
+                      </span>
                     </label>
                     <select
-                      required
                       name="event_type"
                       value={formData.event_type}
                       onChange={handleChange}
                       className="w-full border border-[var(--border-soft)] rounded-xl p-3 outline-none text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:border-brand-primary focus:ring-1 focus:ring-brand-primary transition-all bg-[var(--bg-app)] appearance-none"
                     >
+                      <option value="">Not an event / other hire</option>
                       <option value="corporate">Corporate Event</option>
                       <option value="wedding">Wedding</option>
                       <option value="party">Party / Social Gathering</option>
@@ -362,18 +393,38 @@ export function PublicRentalCheckout() {
                       className="w-full border border-[var(--border-soft)] rounded-xl p-3 outline-none text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:border-brand-primary focus:ring-1 focus:ring-brand-primary transition-all bg-[var(--bg-app)] appearance-none"
                     >
                       <option value="Nigeria">Nigeria</option>
+                      <option value="Ghana">Ghana</option>
                       <option value="Kenya">Kenya</option>
+                      <option value="South Africa">South Africa</option>
                       <option value="Rwanda">Rwanda</option>
-                      <option value="USA">USA</option>
-                      <option value="UK">UK</option>
+                      <option value="Uganda">Uganda</option>
+                      <option value="Tanzania">Tanzania</option>
+                      <option value="Cameroon">Cameroon</option>
+                      <option value="Côte d'Ivoire">Côte d'Ivoire</option>
+                      <option value="Senegal">Senegal</option>
+                      <option value="Egypt">Egypt</option>
+                      <option value="Morocco">Morocco</option>
+                      <option value="Ethiopia">Ethiopia</option>
+                      <option value="Zambia">Zambia</option>
+                      <option value="Botswana">Botswana</option>
+                      <option value="United Kingdom">United Kingdom</option>
+                      <option value="Ireland">Ireland</option>
+                      <option value="United States">United States</option>
+                      <option value="Canada">Canada</option>
+                      <option value="United Arab Emirates">
+                        United Arab Emirates
+                      </option>
+                      <option value="Other">Other</option>
                     </select>
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-[var(--text-main)] mb-1">
-                      City *
+                      City{" "}
+                      <span className="text-[var(--text-muted)] font-normal">
+                        (optional)
+                      </span>
                     </label>
                     <input
-                      required
                       type="text"
                       name="city"
                       value={formData.city}
@@ -386,10 +437,9 @@ export function PublicRentalCheckout() {
 
                 <div>
                   <label className="block text-sm font-medium text-[var(--text-main)] mb-1">
-                    Event Address *
+                    Delivery or event address (optional)
                   </label>
                   <input
-                    required
                     type="text"
                     name="address"
                     value={formData.address}
@@ -415,7 +465,7 @@ export function PublicRentalCheckout() {
 
                 <div className="pt-5 border-t border-[var(--border-soft)] space-y-5">
                   <h3 className="text-base font-bold text-[var(--text-main)]">
-                    Programme Schedule details
+                    Hire dates
                   </h3>
 
                   {/* Setup Date & Time */}
@@ -423,7 +473,7 @@ export function PublicRentalCheckout() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
                         <label className="block text-sm font-medium text-[var(--text-main)] mb-1.5">
-                          Select date for Setup *
+                          Hire starts (setup) date *
                         </label>
                         <input
                           required
@@ -441,7 +491,7 @@ export function PublicRentalCheckout() {
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-[var(--text-main)] mb-1.5">
-                          Select time for Setup *
+                          Start time *
                         </label>
                         <input
                           required
@@ -468,10 +518,9 @@ export function PublicRentalCheckout() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-sm font-medium text-[var(--text-main)] mb-1.5">
-                        Select Event date *
+                        Event date (optional)
                       </label>
                       <input
-                        required
                         type="date"
                         name="event_date_part"
                         min={formData.setup_date_part || todayLocal}
@@ -482,10 +531,9 @@ export function PublicRentalCheckout() {
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-[var(--text-main)] mb-1.5">
-                        Select Event time *
+                        Event time (optional)
                       </label>
                       <input
-                        required
                         type="time"
                         name="event_time_part"
                         value={formData.event_time_part}
@@ -495,12 +543,16 @@ export function PublicRentalCheckout() {
                     </div>
                   </div>
 
+                  {eventError && (
+                    <p className="text-xs text-rose-600 -mt-3">{eventError}</p>
+                  )}
+
                   {/* Set Down Date & Time */}
                   <div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
                         <label className="block text-sm font-medium text-[var(--text-main)] mb-1.5">
-                          Select Set down date *
+                          Hire ends (set down) date *
                         </label>
                         <input
                           required
@@ -518,7 +570,7 @@ export function PublicRentalCheckout() {
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-[var(--text-main)] mb-1.5">
-                          Select Set down time *
+                          End time *
                         </label>
                         <input
                           required
@@ -579,52 +631,26 @@ export function PublicRentalCheckout() {
                     >
                       Currently Not Accepting Requests
                     </button>
-                  ) : canPayOnline && totalAmount > 0 ? (
-                    <>
-                      <button
-                        type="submit"
-                        onClick={() => setPayMode("pay")}
-                        disabled={loading || !isFormValid}
-                        className="w-full py-4 bg-brand-primary text-[var(--text-on-brand)] rounded-xl font-bold text-lg hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed shadow-md flex flex-col items-center"
-                      >
-                        <span style={{ fontFamily: "'Noto Sans', sans-serif" }}>
-                          {loading && payMode === "pay"
-                            ? "Starting payment…"
-                            : `Pay ${formatPrice(
-                                { currency_symbol: currencySymbol },
-                                (totalAmount * depositPercent) / 100,
-                              )} & book now`}
-                        </span>
-                        {depositPercent < 100 && (
-                          <span className="text-xs font-medium opacity-80">
-                            {depositPercent}% deposit · balance paid later
-                          </span>
-                        )}
-                      </button>
-                      <button
-                        type="submit"
-                        onClick={() => setPayMode("request")}
-                        disabled={loading || !isFormValid}
-                        className="w-full py-3 rounded-xl font-bold border border-[var(--border-soft)] text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        {loading && payMode === "request"
-                          ? "Sending…"
-                          : "Just send a request (pay later)"}
-                      </button>
-                      <p className="text-xs text-[var(--text-muted)] text-center">
-                        Paying now secures your booking. A request lets the
-                        vendor confirm availability and send a quotation first.
-                      </p>
-                    </>
                   ) : (
-                    <button
-                      type="submit"
-                      onClick={() => setPayMode("request")}
-                      disabled={loading || !isFormValid}
-                      className="w-full py-4 bg-brand-primary text-[var(--text-on-brand)] rounded-xl font-bold text-lg hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed shadow-md hover:shadow-lg"
-                    >
-                      {loading ? "Submitting..." : "Submit Rental Request"}
-                    </button>
+                    <>
+                      <p className="text-sm text-[var(--text-main)] bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl p-3">
+                        {shopName} will reply{" "}
+                        {shortReply ? `by ${shortReply}` : "within 24 hours"}.
+                        You won't pay anything until they accept.
+                      </p>
+                      <button
+                        type="submit"
+                        disabled={loading || !isFormValid}
+                        className="w-full py-4 bg-brand-primary text-[var(--text-on-brand)] rounded-xl font-bold text-lg hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed shadow-md hover:shadow-lg"
+                      >
+                        {loading ? "Sending request…" : "Send request"}
+                      </button>
+                      {!isFormValid && (
+                        <p className="text-xs text-[var(--text-muted)] text-center">
+                          Still needed: {missing.join(", ")}.
+                        </p>
+                      )}
+                    </>
                   )}
                 </div>
               </form>

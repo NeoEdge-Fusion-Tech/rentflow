@@ -199,6 +199,11 @@ class SubscriptionPlan(models.Model):
     has_booking = models.BooleanField(default=True)
     has_invoice = models.BooleanField(default=True)
     has_inventory = models.BooleanField(default=True)
+    # Projects (with their checklists and costs) and general expenses
+    # (issue 81). On by default so no plan loses anything until a super
+    # admin turns them off to match the Pricing page.
+    has_projects = models.BooleanField(default=True)
+    has_expenses = models.BooleanField(default=True)
     is_free = models.BooleanField(default=False)
 
     is_active = models.BooleanField(default=True)
@@ -542,3 +547,27 @@ class Waitlist(models.Model):
 
     def __str__(self):
         return f"{self.first_name} {self.last_name} ({self.email}) - {self.get_referral_type_display()}"
+
+
+class DeletionLog(models.Model):
+    """Who deleted what and when (issue 63). Written by delete signals, so
+    every way of deleting is covered; kept after the record itself is gone."""
+
+    organization = models.ForeignKey(
+        Organization, on_delete=models.CASCADE, null=True, blank=True
+    )
+    deleted_by = models.ForeignKey(
+        "User", on_delete=models.SET_NULL, null=True, blank=True
+    )
+    kind = models.CharField(max_length=40)
+    record_id = models.CharField(max_length=64)
+    label = models.CharField(max_length=255, blank=True)
+    details = models.JSONField(default=dict, blank=True)
+    deleted_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-deleted_at"]
+        indexes = [models.Index(fields=["organization", "-deleted_at"])]
+
+    def __str__(self):
+        return f"{self.kind} {self.label or self.record_id}"

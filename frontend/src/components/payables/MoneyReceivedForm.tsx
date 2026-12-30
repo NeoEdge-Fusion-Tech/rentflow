@@ -30,6 +30,7 @@ export function MoneyReceivedForm({ creditor, onDone, onCancel }: Props) {
   const [amount, setAmount] = useState("");
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [purpose, setPurpose] = useState("");
+  const [payBy, setPayBy] = useState("");
   const [bankAccount, setBankAccount] = useState("");
   const [reference, setReference] = useState("");
   const [note, setNote] = useState("");
@@ -107,6 +108,7 @@ export function MoneyReceivedForm({ creditor, onDone, onCancel }: Props) {
         bank_account: bankAccount || null,
         reference: reference.trim() || null,
         note: note.trim() || null,
+        pay_by: payBy || null,
       });
       onDone();
     } catch (err) {
@@ -219,6 +221,16 @@ export function MoneyReceivedForm({ creditor, onDone, onCancel }: Props) {
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
+            className={field}
+          />
+        </label>
+        <label className="space-y-1">
+          <span className={labelCls}>Pay back by (optional)</span>
+          <input
+            type="date"
+            value={payBy}
+            min={date}
+            onChange={(e) => setPayBy(e.target.value)}
             className={field}
           />
         </label>

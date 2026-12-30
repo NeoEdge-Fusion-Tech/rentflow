@@ -30,6 +30,7 @@ import {
   OrganizationService,
 } from "@/src/api";
 import { useNotification } from "../context/NotificationContext";
+import { VendorHistory } from "../components/VendorHistory";
 
 export function Vendors() {
   const { showNotification, showConfirm } = useNotification();
@@ -77,7 +78,7 @@ export function Vendors() {
 
   const fetchOrgConfig = async () => {
     try {
-      const me = await AuthService.getProfile();
+      const me = await AuthService.getMe();
       if (me.data?.organization_id) {
         const orgRes = await OrganizationService.get(me.data.organization_id);
         if (orgRes?.data) {
@@ -1263,6 +1264,8 @@ export function Vendors() {
                   </p>
                 </div>
               )}
+
+              <VendorHistory vendorId={viewingVendor.vendor_id} />
             </div>
 
             <div className="flex items-center justify-end p-6 border-t border-[var(--border-soft)] bg-[var(--bg-surface)] shrink-0">

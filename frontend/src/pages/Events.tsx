@@ -18,7 +18,7 @@ import {
   Eye,
   EyeOff,
 } from "lucide-react";
-import { cn } from "@/src/utils";
+import { apiErrorMessage, cn } from "@/src/utils";
 import { useNotification } from "../context/NotificationContext";
 import { EventService, InvoiceService, FeedbackService } from "@/src/api";
 import { RevenueDisplay } from "../components/RevenueDisplay";
@@ -172,7 +172,10 @@ export function Events() {
           fetchEvents();
         } catch (e) {
           console.error("Failed to delete project", e);
-          showNotification("Failed to delete project", "error");
+          showNotification(
+            apiErrorMessage(e, "Failed to delete project"),
+            "error",
+          );
         }
       },
     });

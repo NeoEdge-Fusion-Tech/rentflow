@@ -3,9 +3,14 @@ from rest_framework.views import APIView
 from rest_framework import permissions
 from rest_framework.decorators import action
 from django.utils import timezone
-from .permissions import HasModulePermission
+from .permissions import (
+    HasModulePermission,
+    ReadForMembersWritesNeedModule,
+    SuperuserWritesOnly,
+)
 from .models import OTP
 from rest_framework.permissions import IsAdminUser, IsAuthenticated
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework.response import Response
 from django.db.models import Sum, Count, Q
 from django.db import transaction
@@ -65,12 +70,35 @@ class MeAPIView(APIView):
         serializer = UserSerializer(request.user)
         return Response(serializer.data)
 
+    # What people can change about themselves (issue 88). Never their role,
+    # organization or platform access.
+    SELF_EDITABLE = ("first_name", "last_name", "email")
+
     def put(self, request):
         user = request.user
-        serializer = UserSerializer(user, data=request.data, partial=True)
+        data = {k: request.data[k] for k in self.SELF_EDITABLE if k in request.data}
+        email = (data.get("email") or "").strip().lower()
+        if "email" in data:
+            if not email:
+                return Response({"email": ["Enter your email."]}, status=400)
+            if User.objects.filter(email__iexact=email).exclude(pk=user.pk).exists():
+                return Response(
+                    {"email": ["Another account already uses this email."]},
+                    status=400,
+                )
+            data["email"] = email
+        old_email = user.email
+        serializer = UserSerializer(
+            user, data=data, partial=True, context={"request": request}
+        )
         if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data)
+            saved = serializer.save()
+            # Sign-in uses the email as the username.
+            if email and email != (old_email or "").lower():
+                if saved.username == old_email:
+                    saved.username = email
+                saved.save(update_fields=["username"])
+            return Response(UserSerializer(saved, context={"request": request}).data)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
     def patch(self, request):
@@ -92,12 +120,15 @@ class RegisterAPIView(APIView):
         serializer = RegisterSerializer(data=request.data)
         if serializer.is_valid():
             user = serializer.save()
-            send_verification_email(user)
+            sent = send_verification_email(user)
             return Response(
                 {
                     "message": "Registration successful. Please check your email for the verification code.",
                     "user_id": user.id,
                     "email": user.email,
+                    # False if the email failed: the page says so and offers
+                    # "Send a new code" straight away.
+                    "code_sent": sent,
                 },
                 status=status.HTTP_201_CREATED,
             )
@@ -164,7 +195,14 @@ class ResendVerificationEmailAPIView(APIView):
                     {"message": "Email is already verified."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            send_verification_email(user)
+            if not send_verification_email(user):
+                return Response(
+                    {
+                        "error": "We couldn't send the email just now. Please "
+                        "try again in a minute."
+                    },
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
             return Response(
                 {"message": "Verification email sent successfully."},
                 status=status.HTTP_200_OK,
@@ -175,8 +213,15 @@ class ResendVerificationEmailAPIView(APIView):
             )
 
 
+class PasswordThrottle(AnonRateThrottle):
+    """Codes are 6 digits: slow down guessing."""
+
+    rate = "10/hour"
+
+
 class TriggerPasswordResetAPIView(APIView):
     permission_classes = []
+    throttle_classes = [PasswordThrottle]
 
     def post(self, request):
         email = request.data.get("email")
@@ -198,6 +243,7 @@ class TriggerPasswordResetAPIView(APIView):
 
 class SetNewPasswordAPIView(APIView):
     permission_classes = []
+    throttle_classes = [PasswordThrottle]
 
     def post(self, request):
         serializer = SetNewPasswordSerializer(data=request.data)
@@ -323,6 +369,15 @@ class GlobalConfigAPIView(APIView):
 class OrganizationViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = Organization.objects.all()
     serializer_class = OrganizationSerializer
+    # Everyone reads the company details; only Settings may change them.
+    permission_classes = [permissions.IsAuthenticated, ReadForMembersWritesNeedModule]
+    required_module = "settings"
+
+    def get_permissions(self):
+        # Starting another business of your own isn't a settings change.
+        if self.action == "create":
+            return [permissions.IsAuthenticated()]
+        return super().get_permissions()
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -367,6 +422,9 @@ class OrganizationViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
 class SubscriptionViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = Subscription.objects.all()
     serializer_class = SubscriptionSerializer
+    # A plan only changes through billing; members could otherwise give
+    # themselves Premium.
+    permission_classes = [SuperuserWritesOnly]
 
 
 class SubscriptionPlanViewSet(viewsets.ModelViewSet):
@@ -388,11 +446,15 @@ class SubscriptionPlanViewSet(viewsets.ModelViewSet):
 class OrganizationAccountDetailsViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = OrganizationAccountDetails.objects.all()
     serializer_class = OrganizationAccountDetailsSerializer
+    permission_classes = [permissions.IsAuthenticated, HasModulePermission]
+    required_module = "settings"
 
 
 class UserViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = User.objects.all()
     serializer_class = UserSerializer
+    permission_classes = [permissions.IsAuthenticated, HasModulePermission]
+    required_module = "team"
     pagination_class = StandardResultsSetPagination
 
     def create(self, request, *args, **kwargs):
@@ -431,10 +493,20 @@ class UserViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 serializer.is_valid(raise_exception=True)
                 user = serializer.save()
 
+                # The new member chooses their own password from the invite
+                # email (issue 87). An admin may still set one directly.
                 password = request.data.get("password")
                 if password:
+                    from .serializers import password_rule
+
+                    password_rule(password)
                     user.set_password(password)
-                    user.save()
+                else:
+                    user.set_unusable_password()
+                user.save()
+                invite_new_user = not password
+            else:
+                invite_new_user = False
 
             if org not in user.organizations.all():
                 user.organizations.add(org)
@@ -450,8 +522,14 @@ class UserViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                     defaults={"role": role, "is_active": True},
                 )
 
-            resp_serializer = self.get_serializer(user)
-            return Response(resp_serializer.data, status=status.HTTP_201_CREATED)
+        invite_sent = None
+        if invite_new_user:
+            from .utils import send_invite_email
+
+            invite_sent = bool(send_invite_email(user, org, request.user))
+        data = dict(self.get_serializer(user).data)
+        data["invite_sent"] = invite_sent
+        return Response(data, status=status.HTTP_201_CREATED)
 
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop("partial", False)
@@ -518,6 +596,12 @@ class UserViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 {"error": "Only organization admins can trigger reset."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        if not user_to_modify.has_usable_password():
+            # Never set a password: send the invite again instead.
+            from .utils import send_invite_email
+
+            send_invite_email(user_to_modify, request.user.organization, request.user)
+            return Response({"message": "Invite sent again."})
         send_password_reset_email(user_to_modify)
         return Response({"message": "Password reset email sent to user."})
 
@@ -564,6 +648,77 @@ class ClientViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     serializer_class = ClientSerializer
     permission_classes = [permissions.IsAuthenticated, HasModulePermission]
     required_module = "clients"
+
+    @action(detail=True, methods=["get"])
+    def history(self, request, pk=None):
+        """A client's bookings, invoices and what they owe (issue 45).
+
+        Money only for people who may see it (same rule as the dashboard):
+        Operations staff get the bookings without amounts."""
+        from decimal import Decimal
+
+        from inventory.models import Booking
+        from payment.models import Invoice
+
+        from .permissions import user_can
+
+        client = self.get_object()
+        sees_money = user_can(request.user, "reports")
+        bookings = Booking.objects.filter(client=client).order_by("-pickup_date")[:50]
+        data = {
+            "sees_money": sees_money,
+            "bookings": [
+                {
+                    "booking_id": b.booking_id,
+                    "title": b.booking_title,
+                    "status": b.status,
+                    "pickup_date": b.pickup_date,
+                    "return_date": b.return_date,
+                    **({"total": str(b.total_amount)} if sees_money else {}),
+                }
+                for b in bookings
+            ],
+        }
+        if sees_money and user_can(request.user, "invoices"):
+            invoices = (
+                Invoice.objects.filter(client=client)
+                .exclude(status="cancelled")
+                .order_by("-issue_date", "-pk")
+            )
+            owed = Decimal("0")
+            rows = []
+            for inv in invoices[:200]:
+                balance = max(Decimal("0"), inv.total_amount - inv.amount_paid)
+                if inv.status != "draft":
+                    owed += balance
+                if len(rows) < 50:
+                    rows.append(
+                        {
+                            "invoice_id": inv.pk,
+                            "invoice_number": inv.invoice_number,
+                            "status": inv.status,
+                            "issue_date": inv.issue_date,
+                            "due_date": inv.due_date,
+                            "total": str(inv.total_amount),
+                            "paid": str(inv.amount_paid),
+                            "balance": str(balance),
+                        }
+                    )
+            data["invoices"] = rows
+            data["owed"] = str(owed)
+            data["currency_symbol"] = getattr(
+                getattr(client.organization, "currency", None), "symbol", ""
+            )
+        return Response(data)
+
+    def destroy(self, request, *args, **kwargs):
+        from inventory.delete_rules import client_delete_problem
+
+        problem = client_delete_problem(self.get_object())
+        if problem:
+            return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
+        return super().destroy(request, *args, **kwargs)
+
     filter_backends = [django_filters.DjangoFilterBackend, filters.SearchFilter]
     filterset_fields = ["status"]
     search_fields = ["first_name", "last_name", "email", "phone_number", "company_name"]
@@ -580,6 +735,12 @@ class ClientViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 bookings_count=Count("bookings", distinct=True),
                 standalone_invoices_count=Count(
                     "invoices", filter=Q(invoices__booking__isnull=True), distinct=True
+                ),
+                # Every live invoice, from a booking or on its own (issue 32).
+                invoices_count=Count(
+                    "invoices",
+                    filter=~Q(invoices__status="cancelled"),
+                    distinct=True,
                 ),
             )
         )
@@ -604,6 +765,81 @@ class VendorViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     filterset_fields = ["status"]
     search_fields = ["business_name", "contact_name", "contact_email", "service"]
 
+    @action(detail=True, methods=["get"])
+    def history(self, request, pk=None):
+        """A vendor's jobs, what you've spent with them and what you still
+        owe on their costs (issue 51). Amounts only for people who may see
+        money."""
+        from decimal import Decimal
+
+        from events.models import ExpenseLineItem
+        from payables import services as payables
+        from payment.models import GeneralExpense
+
+        from .permissions import user_can
+
+        vendor = self.get_object()
+        org = vendor.organization
+        sees_money = user_can(request.user, "reports")
+        jobs = []
+        spent = Decimal("0")
+        for e in (
+            ExpenseLineItem.objects.filter(vendor=vendor)
+            .exclude(claim_status="rejected")
+            .select_related("event")
+            .order_by("-date", "-created_at")
+        ):
+            if (e.amount or 0) > 0:
+                spent += e.amount
+            jobs.append(
+                {
+                    "kind": "project",
+                    "id": e.pk,
+                    "event_id": e.event_id,
+                    "title": e.event.name if e.event_id else e.name,
+                    "name": e.name,
+                    "date": e.date or (e.event.start_date if e.event_id else None),
+                    **({"amount": str(e.amount)} if sees_money else {}),
+                }
+            )
+        for g in (
+            GeneralExpense.objects.filter(vendor=vendor)
+            .exclude(claim_status="rejected")
+            .order_by("-date")
+        ):
+            spent += g.amount or 0
+            jobs.append(
+                {
+                    "kind": "general",
+                    "id": g.pk,
+                    "title": g.name,
+                    "name": g.name,
+                    "date": g.date,
+                    **({"amount": str(g.amount)} if sees_money else {}),
+                }
+            )
+        jobs.sort(key=lambda j: str(j["date"] or ""), reverse=True)
+        data = {
+            "sees_money": sees_money,
+            "jobs": jobs[:100],
+            "job_count": len({j.get("event_id") or f"g{j['id']}" for j in jobs}),
+        }
+        if sees_money and org is not None:
+            owed = sum(
+                (
+                    i["outstanding"]
+                    for i in payables.debts(org)
+                    if getattr(i["expense"], "vendor_id", None) == vendor.pk
+                ),
+                Decimal("0"),
+            )
+            data["spent"] = str(spent)
+            data["owed"] = str(owed)
+            data["currency_symbol"] = getattr(
+                getattr(org, "currency", None), "symbol", ""
+            )
+        return Response(data)
+
     def perform_create(self, serializer):
         user = self.request.user
         kwargs = {"created_by": user, "updated_by": user}
@@ -618,6 +854,9 @@ class VendorViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
 class BankAccountViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = BankAccount.objects.all()
     serializer_class = BankAccountSerializer
+    # Invoices pick a bank account, so members read them; Settings edits.
+    permission_classes = [permissions.IsAuthenticated, ReadForMembersWritesNeedModule]
+    required_module = "settings"
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -929,6 +1168,9 @@ from .serializers import RoleSerializer, OrganizationMembershipSerializer
 class RoleViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = Role.objects.all()
     serializer_class = RoleSerializer
+    # Otherwise staff could give their own role every permission.
+    permission_classes = [permissions.IsAuthenticated, HasModulePermission]
+    required_module = "team"
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -941,6 +1183,8 @@ class RoleViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
 class OrganizationMembershipViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = OrganizationMembership.objects.all()
     serializer_class = OrganizationMembershipSerializer
+    permission_classes = [permissions.IsAuthenticated, HasModulePermission]
+    required_module = "team"
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -1015,3 +1259,85 @@ class BudgetCalculatorExportAPIView(APIView):
                 'attachment; filename="event_budget_report.pdf"'
             )
             return response
+
+
+class DeletionLogAPIView(APIView):
+    """GET: the organization's deletion log, newest first (admins only)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .models import DeletionLog
+
+        user = request.user
+        if not user.organization_id or user.role != "admin":
+            return Response(
+                {"error": "Only organization admins can see the deletion log."},
+                status=403,
+            )
+        qs = DeletionLog.objects.filter(
+            organization_id=user.organization_id
+        ).select_related("deleted_by")
+        kind = request.query_params.get("kind")
+        if kind:
+            qs = qs.filter(kind=kind)
+        return Response(
+            [
+                {
+                    "id": row.id,
+                    "kind": row.kind,
+                    "record_id": row.record_id,
+                    "label": row.label,
+                    "details": row.details,
+                    "deleted_at": row.deleted_at,
+                    "deleted_by": (
+                        (
+                            f"{row.deleted_by.first_name} {row.deleted_by.last_name}".strip()
+                            or row.deleted_by.email
+                        )
+                        if row.deleted_by
+                        else "System"
+                    ),
+                }
+                for row in qs[:300]
+            ]
+        )
+
+
+class AcceptInviteAPIView(APIView):
+    """POST uid, token, new_password: a new team member sets their password
+    from the invite link (issue 87)."""
+
+    permission_classes = []
+    authentication_classes = []
+    throttle_classes = [PasswordThrottle]
+
+    def post(self, request):
+        from django.contrib.auth.tokens import default_token_generator
+        from django.utils.encoding import force_str
+        from django.utils.http import urlsafe_base64_decode
+
+        from .serializers import AcceptInviteSerializer
+
+        serializer = AcceptInviteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        try:
+            user = User.objects.get(pk=force_str(urlsafe_base64_decode(data["uid"])))
+        except (User.DoesNotExist, ValueError, TypeError, OverflowError):
+            user = None
+        if not user or not default_token_generator.check_token(user, data["token"]):
+            return Response(
+                {
+                    "error": "This link has run out or was already used. Use "
+                    "Forgot password on the sign-in page to get a new one."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        user.set_password(data["new_password"])
+        # The invite email proves they own the address.
+        user.email_verified = True
+        user.save()
+        return Response(
+            {"message": "Password set. You can sign in now.", "email": user.email}
+        )

@@ -48,7 +48,14 @@ export function Login() {
         err.response?.data?.email?.[0] ===
         "Please verify your email address before logging in."
       ) {
-        navigate(`/verify-email?email=${encodeURIComponent(email)}`);
+        // The server sends a fresh code here; it says if the email failed.
+        const sent = err.response?.data?.code_sent;
+        const failed = String(Array.isArray(sent) ? sent[0] : sent) === "False";
+        navigate(
+          `/verify-email?email=${encodeURIComponent(email)}${
+            failed ? "&sent=0" : ""
+          }`,
+        );
       } else {
         setErrorText("Invalid credentials. Please try again.");
       }

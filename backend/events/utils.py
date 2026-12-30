@@ -57,6 +57,17 @@ def compute_period_totals(organization, start, end):
         init_curr(item["currency__symbol"] or org_currency)["total_revenue"] += item[
             "total"
         ] or Decimal("0")
+    # Credit notes take revenue back, in the month they're issued.
+    from analytics.views import credit_notes
+
+    for item in (
+        credit_notes(organization, period)
+        .values("invoice__currency__symbol")
+        .annotate(total=Sum("amount"))
+    ):
+        init_curr(item["invoice__currency__symbol"] or org_currency)[
+            "total_revenue"
+        ] -= item["total"] or Decimal("0")
 
     # Expenses carry no currency: they are in the org's.
     project_exp, general_exp = expense_totals(organization, period)

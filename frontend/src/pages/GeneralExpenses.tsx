@@ -32,6 +32,19 @@ import {
 } from "../components/payables/FundingPicker";
 import type { FundingSource } from "../types";
 
+// Same list as GeneralExpense.CATEGORY_CHOICES on the server.
+const EXPENSE_CATEGORIES = [
+  { value: "rent", label: "Rent" },
+  { value: "salaries", label: "Salaries and wages" },
+  { value: "fuel", label: "Fuel and transport" },
+  { value: "repairs", label: "Repairs and maintenance" },
+  { value: "equipment", label: "New equipment" },
+  { value: "utilities", label: "Power, internet and phone" },
+  { value: "marketing", label: "Marketing" },
+  { value: "fees", label: "Bank fees and taxes" },
+  { value: "other", label: "Other" },
+];
+
 export function GeneralExpenses() {
   const { showNotification, showConfirm } = useNotification();
   const [expenses, setExpenses] = useState<any[]>([]);
@@ -43,6 +56,10 @@ export function GeneralExpenses() {
 
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [category, setCategory] = useState("");
+  const [byCategory, setByCategory] = useState<
+    { category: string; label: string; total: string }[]
+  >([]);
 
   const [stats, setStats] = useState<any>(null);
 
@@ -59,6 +76,8 @@ export function GeneralExpenses() {
     date: "",
     funding_source: "company" as FundingSource,
     creditor: null as number | null,
+    pay_by: "" as string | null,
+    category: "other",
   });
   // Part repaid: who is owed can't change any more.
   const [fundingLocked, setFundingLocked] = useState(false);
@@ -72,6 +91,7 @@ export function GeneralExpenses() {
       if (searchQuery) params.search = searchQuery;
       if (startDate) params.date__gte = startDate;
       if (endDate) params.date__lte = endDate;
+      if (category) params.category = category;
       const res = await GeneralExpenseService.getAll(params);
       setExpenses(res.data.results || res.data);
       setTotalCount(res.data.count || (res.data.results || res.data).length);
@@ -93,7 +113,17 @@ export function GeneralExpenses() {
 
   useEffect(() => {
     fetchExpenses(currentPage);
-  }, [currentPage, searchQuery, startDate, endDate]);
+  }, [currentPage, searchQuery, startDate, endDate, category]);
+
+  // Totals per category for the dates picked (issue 74).
+  useEffect(() => {
+    const params: any = {};
+    if (startDate) params.date__gte = startDate;
+    if (endDate) params.date__lte = endDate;
+    GeneralExpenseService.byCategory(params)
+      .then((res) => setByCategory(res.data || []))
+      .catch(() => setByCategory([]));
+  }, [startDate, endDate, expenses.length]);
 
   useEffect(() => {
     fetchStats();
@@ -110,6 +140,8 @@ export function GeneralExpenses() {
       date: "",
       funding_source: "company",
       creditor: null,
+      pay_by: "",
+      category: "other",
     });
     setFundingLocked(false);
     setIsModalOpen(true);
@@ -159,6 +191,8 @@ export function GeneralExpenses() {
       date: expense.date || "",
       funding_source: expense.funding_source || "company",
       creditor: expense.creditor ?? null,
+      pay_by: expense.pay_by || "",
+      category: expense.category || "other",
     });
     setFundingLocked(Number(expense.amount_repaid) > 0);
     setIsModalOpen(true);
@@ -196,6 +230,10 @@ export function GeneralExpenses() {
             ? parseInt(String(formData.vendor))
             : null,
         date: formData.date || null,
+        pay_by:
+          formData.funding_source === "company"
+            ? null
+            : formData.pay_by || null,
       };
 
       let saved: any;
@@ -352,8 +390,52 @@ export function GeneralExpenses() {
             className="flex-1 min-w-[140px] px-4 py-3 bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-2xl outline-none focus:ring-2 focus:ring-brand-primary/10 transition-all shadow-sm text-sm"
             placeholder="End Date"
           />
+          <select
+            value={category}
+            onChange={(e) => {
+              setCategory(e.target.value);
+              setCurrentPage(1);
+            }}
+            className="min-w-[150px] px-4 py-3 bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-2xl outline-none text-sm cursor-pointer shadow-sm"
+          >
+            <option value="">All categories</option>
+            {EXPENSE_CATEGORIES.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
+
+      {byCategory.length > 0 && (
+        <div className="flex gap-2 overflow-x-auto pb-2 mb-4">
+          {byCategory.map((c) => (
+            <button
+              key={c.category}
+              type="button"
+              onClick={() => {
+                setCategory(category === c.category ? "" : c.category);
+                setCurrentPage(1);
+              }}
+              className={cn(
+                "shrink-0 px-3 py-2 rounded-xl border text-left transition-colors",
+                category === c.category
+                  ? "border-brand-primary bg-brand-primary/10"
+                  : "border-[var(--border-soft)] bg-[var(--bg-surface)]",
+              )}
+            >
+              <p className="text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                {c.label}
+              </p>
+              <p className="text-sm font-bold text-[var(--text-main)]">
+                {defaultCurrencySymbol}
+                {Number(c.total).toLocaleString()}
+              </p>
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-soft)] overflow-hidden">
         {isLoading ? (
@@ -412,6 +494,11 @@ export function GeneralExpenses() {
                         >
                           {exp.expense_type}
                         </span>
+                        {exp.category_label && (
+                          <p className="text-[11px] text-[var(--text-muted)] mt-1">
+                            {exp.category_label}
+                          </p>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-[var(--text-muted)]">
                         {exp.date
@@ -641,6 +728,25 @@ export function GeneralExpenses() {
 
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-[var(--text-muted)]">
+                    Category
+                  </label>
+                  <select
+                    value={formData.category}
+                    onChange={(e) =>
+                      setFormData({ ...formData, category: e.target.value })
+                    }
+                    className="w-full px-4 py-3 bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl outline-none focus:border-brand-primary transition-all cursor-pointer"
+                  >
+                    {EXPENSE_CATEGORIES.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-sm font-bold text-[var(--text-muted)]">
                     Amount <span className="text-rose-500">*</span>
                   </label>
                   <input
@@ -662,9 +768,15 @@ export function GeneralExpenses() {
                   value={{
                     funding_source: formData.funding_source,
                     creditor: formData.creditor,
+                    pay_by: formData.pay_by,
                   }}
                   onChange={(f) => setFormData({ ...formData, ...f })}
                   locked={fundingLocked}
+                  vendorName={
+                    formData.expense_type === "vendor" && formData.vendor
+                      ? ""
+                      : null
+                  }
                 />
 
                 <div className="space-y-2">
@@ -713,7 +825,12 @@ export function GeneralExpenses() {
                       ? !String(formData.vendor ?? "").trim()
                       : !formData.name?.trim()) ||
                     (formData.funding_source !== "company" &&
-                      !formData.creditor)
+                      !formData.creditor &&
+                      !(
+                        formData.funding_source === "on_credit" &&
+                        formData.expense_type === "vendor" &&
+                        formData.vendor
+                      ))
                   }
                   className="px-6 py-2.5 bg-brand-primary text-white font-bold rounded-xl hover:bg-brand-secondary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >

@@ -49,8 +49,16 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             data["refresh"] = str(refresh)
             data["access"] = str(refresh.access_token)
         if not self.user.email_verified:
+            # The page they go to says "We sent a 6-digit code": send one
+            # now (the sign-up code may have expired or never arrived).
+            from .utils import send_verification_email_if_due
+
+            sent = send_verification_email_if_due(self.user)
             raise serializers.ValidationError(
-                {"email": "Please verify your email address before logging in."}
+                {
+                    "email": "Please verify your email address before logging in.",
+                    "code_sent": sent,
+                }
             )
         # Check the subscription on every login: record an overdue renewal
         # as expired and tell the client so it can prompt for renewal.
@@ -123,6 +131,9 @@ class SubscriptionPlanSerializer(serializers.ModelSerializer):
             "max_inventory_booking_per_month",
             "has_booking",
             "has_invoice",
+            "has_inventory",
+            "has_projects",
+            "has_expenses",
             "is_free",
             "is_active",
             "created_at",
@@ -359,6 +370,23 @@ class UserSerializer(TenantSerializerMixin, serializers.ModelSerializer):
     subscription_state = serializers.SerializerMethodField()
     marketplace_profile_missing = serializers.SerializerMethodField()
     allow_store = serializers.SerializerMethodField()
+    # What the plan includes, so the app can say so before a refusal.
+    plan_features = serializers.SerializerMethodField()
+
+    def get_plan_features(self, obj):
+        org = getattr(obj, "organization", None)
+        if org is None:
+            return {}
+        from .subscriptions import effective_plan
+
+        plan = effective_plan(org)
+        if plan is None:
+            return {}
+        return {
+            "projects": plan.has_projects,
+            "expenses": plan.has_expenses,
+            "inventory": plan.has_inventory,
+        }
 
     class Meta:
         model = User
@@ -381,10 +409,23 @@ class UserSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "subscription_state",
             "marketplace_profile_missing",
             "allow_store",
+            "plan_features",
             "is_active",
             "is_superuser",
         ]
         read_only_fields = ["is_active"]
+
+    # Who someone is on the platform and in the account is never set by
+    # themselves or by a team editor: only a platform super-admin can.
+    PRIVILEGED_FIELDS = ("is_superuser", "role")
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        request = self.context.get("request")
+        if not getattr(getattr(request, "user", None), "is_superuser", False):
+            for field in self.PRIVILEGED_FIELDS:
+                attrs.pop(field, None)
+        return attrs
 
     def get_organizations_list(self, obj):
         orgs_dict = {}
@@ -551,8 +592,9 @@ class UserSerializer(TenantSerializerMixin, serializers.ModelSerializer):
 
             from inventory.models import Booking
 
+            # Store requests count once the customer agrees (counted_at).
             usage["bookings_used"] = Booking.objects.filter(
-                organization=org, created_at__year=now.year, created_at__month=now.month
+                organization=org, counted_at__year=now.year, counted_at__month=now.month
             ).count()
 
         return usage
@@ -561,6 +603,7 @@ class UserSerializer(TenantSerializerMixin, serializers.ModelSerializer):
 class ClientSerializer(TenantSerializerMixin, serializers.ModelSerializer):
     bookings_count = serializers.IntegerField(read_only=True)
     standalone_invoices_count = serializers.IntegerField(read_only=True)
+    invoices_count = serializers.IntegerField(read_only=True)
     created_by_name = serializers.SerializerMethodField()
     updated_by_name = serializers.SerializerMethodField()
 
@@ -579,6 +622,72 @@ class ClientSerializer(TenantSerializerMixin, serializers.ModelSerializer):
                 or obj.updated_by.email
             )
         return None
+
+    def validate(self, data):
+        """Phone numbers must look real, and the same phone or email can't
+        be added twice in one organization (issue 46)."""
+        import re
+
+        from rest_framework.exceptions import ValidationError
+
+        errors = {}
+        for field in ("phone_number", "contact_phone"):
+            value = (data.get(field) or "").strip()
+            if value:
+                digits = re.sub(r"\D", "", value)
+                if not re.fullmatch(r"\+?[\d\s().-]+", value) or not (
+                    7 <= len(digits) <= 15
+                ):
+                    errors[field] = "Enter a phone number like 0801 234 5678."
+        if errors:
+            raise ValidationError(errors)
+
+        request = self.context.get("request")
+        org_id = getattr(self.instance, "organization_id", None) or getattr(
+            getattr(request, "user", None), "organization_id", None
+        )
+        if org_id and not (request and request.query_params.get("allow_duplicate")):
+            others = Client.objects.filter(organization_id=org_id)
+            if self.instance:
+                others = others.exclude(pk=self.instance.pk)
+            phone = re.sub(r"\D", "", data.get("phone_number") or "")[-10:]
+            email = (data.get("email") or "").strip().lower()
+            if self.instance:  # only check what is changing
+                if phone == re.sub(r"\D", "", self.instance.phone_number or "")[-10:]:
+                    phone = ""
+                if email == (self.instance.email or "").strip().lower():
+                    email = ""
+            same = None
+            if email:
+                same = others.filter(email__iexact=email).first()
+            if not same and len(phone) >= 7:
+                for c in (
+                    others.exclude(phone_number="")
+                    .exclude(phone_number__isnull=True)
+                    .only(
+                        "client_id",
+                        "phone_number",
+                        "first_name",
+                        "last_name",
+                        "business_name",
+                    )
+                ):
+                    if re.sub(r"\D", "", c.phone_number)[-10:] == phone:
+                        same = c
+                        break
+            if same:
+                name = (
+                    same.business_name
+                    or f"{same.first_name or ''} {same.last_name or ''}".strip()
+                )
+                raise ValidationError(
+                    {
+                        "duplicate": f"{name} already has this "
+                        f"{'email' if email and (same.email or '').lower() == email else 'phone number'}.",
+                        "duplicate_client_id": same.client_id,
+                    }
+                )
+        return data
 
     class Meta:
         model = Client
@@ -610,6 +719,7 @@ class ClientSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "status",
             "bookings_count",
             "standalone_invoices_count",
+            "invoices_count",
             "created_by_name",
             "updated_by_name",
             "created_at",
@@ -674,11 +784,40 @@ class VendorSerializer(TenantSerializerMixin, serializers.ModelSerializer):
 from django.db import transaction
 
 
+MIN_PASSWORD_LENGTH = 8
+
+
+def password_rule(value):
+    """One password rule everywhere (issue 90): at least 8 characters, not
+    all numbers and not a well-known password."""
+    from django.contrib.auth.password_validation import (
+        CommonPasswordValidator,
+        NumericPasswordValidator,
+    )
+    from django.core.exceptions import ValidationError as DjangoValidationError
+
+    if len(value or "") < MIN_PASSWORD_LENGTH:
+        raise serializers.ValidationError(
+            f"Use at least {MIN_PASSWORD_LENGTH} characters."
+        )
+    try:
+        NumericPasswordValidator().validate(value)
+    except DjangoValidationError:
+        raise serializers.ValidationError("Use letters as well as numbers.")
+    try:
+        CommonPasswordValidator().validate(value)
+    except DjangoValidationError:
+        raise serializers.ValidationError(
+            "That password is too common. Choose another."
+        )
+    return value
+
+
 class RegisterSerializer(serializers.Serializer):
     company_name = serializers.CharField(max_length=255)
     full_name = serializers.CharField(max_length=255)
     email = serializers.EmailField()
-    password = serializers.CharField(write_only=True)
+    password = serializers.CharField(write_only=True, validators=[password_rule])
     currency_id = serializers.IntegerField(required=False, allow_null=True)
 
     def validate_email(self, value):
@@ -723,16 +862,22 @@ class VerifyOTPSerializer(serializers.Serializer):
 class SetNewPasswordSerializer(serializers.Serializer):
     email = serializers.EmailField()
     code = serializers.CharField(max_length=6)
-    new_password = serializers.CharField(write_only=True)
+    new_password = serializers.CharField(write_only=True, validators=[password_rule])
 
 
 class AdminChangePasswordSerializer(serializers.Serializer):
-    new_password = serializers.CharField(write_only=True)
+    new_password = serializers.CharField(write_only=True, validators=[password_rule])
 
 
 class ChangePasswordSerializer(serializers.Serializer):
     current_password = serializers.CharField(write_only=True)
-    new_password = serializers.CharField(write_only=True)
+    new_password = serializers.CharField(write_only=True, validators=[password_rule])
+
+
+class AcceptInviteSerializer(serializers.Serializer):
+    uid = serializers.CharField()
+    token = serializers.CharField()
+    new_password = serializers.CharField(write_only=True, validators=[password_rule])
 
 
 from .models import Role, OrganizationMembership

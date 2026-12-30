@@ -22,14 +22,14 @@ from .models import Booking, BookingItemUnit, HandoverCheck, ProductUnit
 from .serializers import HandoverCheckSerializer
 
 VISIBLE_STATUSES = [
-    "booked",
+    "reserved",
     "confirmed",
     "picked_up",
     "returned",
     "returned_incomplete",
 ]
 # Same statuses the scan endpoint accepts for a check out.
-CHECK_OUT_STATUSES = ["booked", "confirmed", "picked_up"]
+CHECK_OUT_STATUSES = ["reserved", "confirmed", "picked_up"]
 
 
 def _client_name(booking):
@@ -115,6 +115,69 @@ def _parse_day(value):
         return None
 
 
+def _days_late(booking):
+    """Whole days past the return date while still out (part days count)."""
+    if booking.status != "picked_up" or not booking.return_date:
+        return 0
+    from django.utils import timezone
+
+    late = timezone.now() - booking.return_date
+    if late.total_seconds() <= 0:
+        return 0
+    return late.days + (1 if late.seconds else 0)
+
+
+def _name_search(user, text, only_booking=None, limit=30):
+    """Lines due out or back whose item name or serial matches the text.
+
+    Bulk pieces say how many are left to move, so the app can ask "how
+    many" instead of a serial."""
+    lines = BookingItemUnit.objects.filter(
+        booking_item__booking__organization_id=user.organization_id,
+        booking_item__booking__status__in=VISIBLE_STATUSES,
+    ).filter(
+        Q(product_unit__product__name__icontains=text)
+        | Q(product_unit__name__icontains=text)
+        | Q(product_unit__serial_number__icontains=text)
+    )
+    if only_booking and str(only_booking).isdigit():
+        lines = lines.filter(booking_item__booking_id=int(only_booking))
+    lines = lines.select_related(
+        "product_unit__product", "booking_item__booking__client"
+    ).order_by("booking_item__booking__pickup_date")
+    out = []
+    for bu in lines[:200]:
+        booking = bu.booking_item.booking
+        returned = bu.quantity_returned_good + bu.quantity_returned_damaged
+        to_out = (
+            bu.quantity - bu.quantity_picked_up
+            if booking.status in CHECK_OUT_STATUSES
+            else 0
+        )
+        to_in = bu.quantity_picked_up - returned
+        if to_out <= 0 and to_in <= 0:
+            continue
+        unit = bu.product_unit
+        out.append(
+            {
+                "booking_id": booking.booking_id,
+                "booking_item_unit_id": bu.booking_item_unit_id,
+                "client_name": _client_name(booking),
+                "product_name": unit.product.name,
+                "unit_name": unit.name,
+                "serial_number": unit.serial_number,
+                "unit_type": unit.unit_type,
+                "to_check_out": max(0, to_out),
+                "to_check_in": max(0, to_in),
+                "days_late": _days_late(booking),
+            }
+        )
+        if len(out) >= limit:
+            break
+    out.sort(key=lambda m: -m["days_late"])
+    return out
+
+
 class ValidationBookingListView(APIView):
     """
     GET ?date=YYYY-MM-DD (default today) | date=all
@@ -156,13 +219,17 @@ class ValidationBookingListView(APIView):
                 | Q(return_date__gte=start, return_date__lt=end)
             )
         elif date_param != "all":
-            day = _parse_day(date_param) or datetime.datetime.now(tz).date()
+            today = datetime.datetime.now(tz).date()
+            day = _parse_day(date_param) or today
             start = datetime.datetime.combine(day, datetime.time.min, tzinfo=tz)
             end = start + datetime.timedelta(days=1)
-            qs = qs.filter(
-                Q(pickup_date__gte=start, pickup_date__lt=end)
-                | Q(return_date__gte=start, return_date__lt=end)
+            on_day = Q(pickup_date__gte=start, pickup_date__lt=end) | Q(
+                return_date__gte=start, return_date__lt=end
             )
+            if day == today:
+                # Today also shows what should already be back (issue 77).
+                on_day |= Q(status="picked_up", return_date__lt=start)
+            qs = qs.filter(on_day)
 
         search = (request.query_params.get("search") or "").strip()
         if search:
@@ -234,8 +301,11 @@ class ValidationBookingListView(APIView):
                     ],
                     "counts": counts,
                     "has_open_issues": b.booking_id in open_flags,
+                    "days_late": _days_late(b),
                 }
             )
+        # Late returns first, most late at the top (issue 77).
+        results.sort(key=lambda r: -r["days_late"])
         return Response(results)
 
 
@@ -421,6 +491,8 @@ class ValidationLookupView(APIView):
         if not user.organization_id:
             return Response({"error": "No organization."}, status=400)
 
+        # Scanning inside one booking only looks at that booking.
+        only_booking = request.query_params.get("booking")
         units = list(
             ProductUnit.objects.filter(
                 product__organization_id=user.organization_id,
@@ -428,20 +500,26 @@ class ValidationLookupView(APIView):
             ).select_related("product")
         )
         if not units:
+            # No such code: treat it as a name and list what's due out or
+            # back that matches, so staff can pick the right piece.
+            choices = _name_search(user, code, only_booking)
+            if choices:
+                return Response({"search": code, "choices": choices})
             return Response(
-                {"error": f'No item with code "{code}" on this account.'},
+                {"error": f'Nothing called or coded "{code}" is due out or back.'},
                 status=404,
             )
         unit = units[0]
 
-        lines = (
-            BookingItemUnit.objects.filter(
-                product_unit=unit,
-                booking_item__booking__organization_id=user.organization_id,
-                booking_item__booking__status__in=VISIBLE_STATUSES,
-            )
-            .select_related("booking_item__booking__client")
-            .order_by("booking_item__booking__pickup_date")
+        lines = BookingItemUnit.objects.filter(
+            product_unit=unit,
+            booking_item__booking__organization_id=user.organization_id,
+            booking_item__booking__status__in=VISIBLE_STATUSES,
+        )
+        if only_booking and only_booking.isdigit():
+            lines = lines.filter(booking_item__booking_id=int(only_booking))
+        lines = lines.select_related("booking_item__booking__client").order_by(
+            "booking_item__booking__pickup_date"
         )
         matches = []
         for bu in lines:

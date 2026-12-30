@@ -96,6 +96,44 @@ def _currency(org):
 # ---------------------------------------------------------------------------
 
 
+def _payables_section(org, p):
+    """What the business owes others (issue 34): new debts in the year,
+    what was repaid in it, and what is still owed when the report is made,
+    with the biggest balances."""
+    from payables import services
+    from payables.models import Repayment
+
+    new_debts = ZERO
+    owed_now = ZERO
+    by_creditor = defaultdict(lambda: ZERO)
+    names = {}
+    for item in services.debts(org):
+        e = item["expense"]
+        d = e.date or p.local(e.created_at)
+        if p.has(d):
+            new_debts += Decimal(e.amount)
+        if item["outstanding"] > 0:
+            owed_now += item["outstanding"]
+            by_creditor[e.creditor_id] += item["outstanding"]
+            names[e.creditor_id] = (
+                e.creditor.display_name if e.creditor_id else "Someone"
+            )
+    repaid = sum(
+        (r.amount for r in Repayment.objects.filter(organization=org) if p.has(r.date)),
+        ZERO,
+    )
+    top = sorted(by_creditor.items(), key=lambda kv: kv[1], reverse=True)[:10]
+    return {
+        "new_debts": _num(new_debts),
+        "repaid": _num(repaid),
+        "owed_now": _num(owed_now),
+        "top_creditors": [
+            {"name": names.get(cid, "Someone"), "outstanding": _num(v)}
+            for cid, v in top
+        ],
+    }
+
+
 def build_financial_report(org, year):
     p = year_period(org, year)
     cur = money_totals(org, p)
@@ -115,6 +153,11 @@ def build_financial_report(org, year):
         months[_month_key(p.local(inv.issue_date))]["revenue"] += (
             inv.total_amount or ZERO
         )
+    # Credit notes take revenue back in the month they're issued.
+    from analytics.views import credit_notes
+
+    for amount, dt in credit_notes(org, p).values_list("amount", "issue_date"):
+        months[_month_key(p.local(dt))]["revenue"] -= amount or ZERO
     for amount, dt in (
         org_payments(org)
         .filter(payment_date__gte=p.start_dt, payment_date__lt=p.end_dt)
@@ -179,7 +222,11 @@ def build_financial_report(org, year):
         label = "Project vendors" if e.expense_type == "vendor" else "Project items"
         by_category[label] += e.amount or ZERO
     for e in general_expenses:
-        label = "General vendors" if e.expense_type == "vendor" else "General items"
+        # The owner's own category where one is set (issue 74).
+        if getattr(e, "category", "other") != "other":
+            label = e.get_category_display()
+        else:
+            label = "General vendors" if e.expense_type == "vendor" else "General items"
         by_category[label] += e.amount or ZERO
     expense_categories = sorted(
         (
@@ -342,6 +389,8 @@ def build_financial_report(org, year):
         "value_won": _num(sum((a or ZERO for _, a in won), ZERO)),
     }
 
+    payables = _payables_section(org, p)
+
     revenue = cur["revenue"]
     summary = {
         "revenue": _num(revenue),
@@ -377,6 +426,7 @@ def build_financial_report(org, year):
         "currency": _currency(org),
         "period": {"start": p.start.isoformat(), "end": p.end.isoformat()},
         "summary": summary,
+        "payables": payables,
         "previous": previous,
         "changes": changes,
         "monthly": monthly,

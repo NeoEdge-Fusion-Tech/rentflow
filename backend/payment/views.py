@@ -1,4 +1,5 @@
 from rest_framework import viewsets, status, filters, serializers
+from inventory.permissions import PlanIncludes
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 import django_filters.rest_framework as django_filters
 from loguru import logger
@@ -27,6 +28,7 @@ from django.db.models import Sum, Count
 from django.utils import timezone
 from rest_framework.views import APIView
 from rest_framework.permissions import AllowAny, IsAuthenticated, IsAdminUser
+from users.permissions import HasModulePermission
 from users.models import Organization, Subscription
 from .utils import (
     generate_invoice_pdf,
@@ -68,6 +70,9 @@ def parse_paid_on(value):
 class PaymentViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = Payment.objects.all()
     serializer_class = PaymentSerializer
+    # The Payments page: every payment and Cash collected.
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    required_module = "payments"
 
     @action(detail=False, methods=["post"])
     def create_payment_link(self, request):
@@ -301,6 +306,9 @@ def _with_issue_headers(response, new_status, blocked):
 class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = Invoice.objects.all()
     serializer_class = InvoiceSerializer
+    # Recording a payment on an invoice is an invoice change (invoices write).
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    required_module = "invoices"
     pagination_class = StandardResultsSetPagination
     filter_backends = [
         django_filters.DjangoFilterBackend,
@@ -341,7 +349,10 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         return qs.select_related(
             "client", "organization", "currency", "bank_account"
         ).prefetch_related(
-            "line_items", "recorded_payments__receipt", "recorded_payments__created_by"
+            "line_items",
+            "recorded_payments__receipt",
+            "recorded_payments__created_by",
+            "credit_notes",
         )
 
     @action(detail=False, methods=["post"])
@@ -418,6 +429,11 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 raise PermissionDenied(
                     "Only organization admins can permanently delete invoices from the trash."
                 )
+            from inventory.delete_rules import invoice_delete_problem
+
+            problem = invoice_delete_problem(instance)
+            if problem:
+                raise ValidationError({"error": problem})
             super().perform_destroy(instance)
         elif instance.status != "draft":
             # Issued/sent/paid invoices are records that were shared with a
@@ -430,6 +446,16 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
             instance.status = "cancelled"  # move to trash
             instance.save()
 
+    @action(detail=True, methods=["post"])
+    def restore(self, request, pk=None):
+        """Take an invoice out of the trash, back to a draft (issue 72)."""
+        invoice = self.get_object()
+        if invoice.status != "cancelled":
+            return Response({"error": "This invoice isn't in the trash."}, status=400)
+        invoice.status = "draft"
+        invoice.save()
+        return Response({"message": f"{invoice.invoice_number} is back as a draft."})
+
     @action(detail=False, methods=["delete"])
     def empty_trash(self, request):
         from rest_framework.exceptions import PermissionDenied
@@ -438,10 +464,89 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
             raise PermissionDenied("Only organization admins can empty the trash.")
 
         org = request.user.organization
-        count, _ = Invoice.objects.filter(organization=org, status="cancelled").delete()
-        return Response(
-            {"message": f"{count} invoices permanently deleted."}, status=200
+        trash = Invoice.objects.filter(organization=org, status="cancelled")
+        # An invoice with payments stays, or its payments would be left with
+        # no invoice (and still count in Cash collected).
+        kept = trash.filter(recorded_payments__isnull=False).distinct()
+        kept_count = kept.count()
+        deleted = trash.exclude(pk__in=kept.values("pk"))
+        count = deleted.count()
+        deleted.delete()
+        message = f"{count} invoice{'s' if count != 1 else ''} permanently deleted."
+        if kept_count:
+            message += (
+                f" {kept_count} with payments recorded "
+                f"{'were' if kept_count != 1 else 'was'} kept."
+            )
+        return Response({"message": message, "kept": kept_count}, status=200)
+
+    @action(detail=True, methods=["post"])
+    def credit_note(self, request, pk=None):
+        """POST {amount, reason}: correct an invoice that has money on it
+        (paid invoices are locked). It lowers what the invoice is worth and
+        revenue in the month it's issued; any overpayment becomes a refund
+        due to the client."""
+        from decimal import Decimal, InvalidOperation
+
+        from .models import CreditNote
+
+        invoice = self.get_object()
+        if invoice.status not in ("paid", "partially_paid", "issued"):
+            return Response(
+                {
+                    "error": "Credit notes are for issued or paid invoices. Edit "
+                    "a draft directly."
+                },
+                status=400,
+            )
+        if invoice.status == "issued" and not invoice.amount_paid:
+            return Response(
+                {
+                    "error": "Nothing has been paid on this invoice yet, so you "
+                    "can still edit it instead."
+                },
+                status=400,
+            )
+        try:
+            amount = Decimal(str(request.data.get("amount"))).quantize(Decimal("0.01"))
+        except (InvalidOperation, TypeError, ValueError):
+            return Response({"error": "Enter the amount to credit."}, status=400)
+        reason = (request.data.get("reason") or "").strip()
+        if not reason:
+            return Response({"error": "Say why, e.g. item not supplied."}, status=400)
+        room = invoice.net_total
+        if amount <= 0 or amount > room:
+            return Response(
+                {"error": f"Credit between 0.01 and {room:,.2f}."}, status=400
+            )
+        note = CreditNote.objects.create(
+            invoice=invoice,
+            organization=invoice.organization,
+            amount=amount,
+            reason=reason[:255],
+            created_by=request.user,
         )
+        invoice.refresh_from_db()
+        return Response(
+            {
+                "message": f"{note.number} issued for {amount:,.2f}.",
+                "invoice": self.get_serializer(invoice).data,
+            },
+            status=201,
+        )
+
+    @action(
+        detail=True, methods=["post"], url_path=r"credit_note/(?P<note_id>\d+)/refunded"
+    )
+    def credit_note_refunded(self, request, pk=None, note_id=None):
+        """Mark the money for a credit note as paid back to the client."""
+        invoice = self.get_object()
+        note = invoice.credit_notes.filter(pk=note_id).first()
+        if note is None:
+            return Response({"error": "Credit note not found."}, status=404)
+        note.refunded = True
+        note.save(update_fields=["refunded"])
+        return Response({"message": f"{note.number} marked as refunded."})
 
     @action(
         detail=True,
@@ -565,6 +670,8 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
 
     @action(detail=False, methods=["get"])
     def next_number(self, request):
+        from .models import peek_document_number
+
         user = request.user
         if not hasattr(user, "organization") or not user.organization:
             return Response({"error": "No organization attached"}, status=400)
@@ -574,40 +681,27 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
             .order_by("-created_at", "-invoice_id")
             .first()
         )
-
         if last_invoice and last_invoice.invoice_number:
-            import re
-
-            last_number_str = last_invoice.invoice_number
-            match = re.search(r"(\d+)(?!.*\d)", last_number_str)
-            if match:
-                number_str = match.group(1)
-                prefix = last_number_str[: match.start()]
-                suffix = last_number_str[match.end() :]
-                next_number_int = int(number_str) + 1
-                next_number_padded = str(next_number_int).zfill(len(number_str))
-                next_invoice_number = f"{prefix}{next_number_padded}{suffix}"
-            else:
-                next_invoice_number = f"{last_number_str}-01"
-
             return Response(
                 {
-                    "last_invoice_number": last_number_str,
+                    "last_invoice_number": last_invoice.invoice_number,
                     "last_issue_date": last_invoice.issue_date,
-                    "next_invoice_number": next_invoice_number,
+                    # Numbers never repeat (DocumentCounter), so this can be
+                    # higher than the last one saved.
+                    "next_invoice_number": peek_document_number(
+                        Invoice, user.organization, "invoice_number", "INV"
+                    ),
                 }
             )
-        else:
-            import datetime
-
-            year = datetime.datetime.now().year
-            return Response(
-                {
-                    "last_invoice_number": None,
-                    "last_issue_date": None,
-                    "next_invoice_number": f"INV-{user.organization.id:02d}-{year}-0001",
-                }
-            )
+        return Response(
+            {
+                "last_invoice_number": None,
+                "last_issue_date": None,
+                "next_invoice_number": peek_document_number(
+                    Invoice, user.organization, "invoice_number", "INV"
+                ),
+            }
+        )
 
     @action(detail=True, methods=["post"])
     def generate_payment_link(self, request, pk=None):
@@ -752,6 +846,8 @@ class PublicInvoicePdfAPIView(APIView):
 class QuotationViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = Quotation.objects.all()
     serializer_class = QuotationSerializer
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    required_module = "quotations"
     filter_backends = [
         django_filters.DjangoFilterBackend,
         filters.SearchFilter,
@@ -794,6 +890,46 @@ class QuotationViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
             kwargs["organization"] = user.organization
         serializer.save(**kwargs)
 
+    # Where a quote can go next when the owner marks it (issue 75).
+    QUOTE_MOVES = {
+        "draft": {"sent", "accepted", "rejected"},
+        "sent": {"accepted", "rejected", "draft"},
+        "expired": {"sent", "accepted", "rejected"},
+        "accepted": {"sent", "rejected"},
+        "rejected": {"sent", "accepted"},
+    }
+
+    @action(detail=True, methods=["post"])
+    def mark(self, request, pk=None):
+        """POST {"status": "sent" | "accepted" | "rejected" | "draft"}."""
+        quotation = self.get_object()
+        wanted = request.data.get("status")
+        if wanted not in self.QUOTE_MOVES.get(quotation.status, set()):
+            return Response(
+                {
+                    "error": f"A {quotation.get_status_display().lower()} quote "
+                    f"can't be marked {wanted}."
+                },
+                status=400,
+            )
+        quotation.status = wanted
+        quotation.save(update_fields=["status"])
+        return Response(self.get_serializer(quotation).data)
+
+    @action(detail=False, methods=["get"])
+    def counts(self, request):
+        """How many quotes there are in each status, whichever tab is open
+        (issue 94). The trash isn't in the total."""
+        from django.db.models import Count
+
+        qs = self.get_queryset()
+        rows = {
+            r["status"]: r["n"]
+            for r in qs.order_by().values("status").annotate(n=Count("pk"))
+        }
+        rows["total"] = sum(n for k, n in rows.items() if k != "cancelled")
+        return Response(rows)
+
     def perform_destroy(self, instance):
         from rest_framework.exceptions import ValidationError, PermissionDenied
 
@@ -803,6 +939,11 @@ class QuotationViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                     "Only organization admins can permanently delete quotations from the trash."
                 )
             super().perform_destroy(instance)
+        elif instance.status == "converted" and not instance.converted_invoice_id:
+            # Its invoice was deleted (older data, before the quote reopened
+            # itself): nothing depends on it now.
+            instance.status = "cancelled"
+            instance.save()
         elif instance.status != "draft":
             raise ValidationError(
                 f"Only draft quotations can be deleted. This quotation is "
@@ -833,45 +974,27 @@ class QuotationViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         if not hasattr(user, "organization") or not user.organization:
             return Response({"error": "No organization attached"}, status=400)
 
+        from .models import peek_document_number
+
         last_quotation = (
             Quotation.objects.filter(organization=user.organization)
             .order_by("-created_at", "-quotation_id")
             .first()
         )
-
-        if last_quotation and last_quotation.quotation_number:
-            import re
-
-            last_number_str = last_quotation.quotation_number
-            match = re.search(r"(\d+)(?!.*\d)", last_number_str)
-            if match:
-                number_str = match.group(1)
-                prefix = last_number_str[: match.start()]
-                suffix = last_number_str[match.end() :]
-                next_number_int = int(number_str) + 1
-                next_number_padded = str(next_number_int).zfill(len(number_str))
-                next_quotation_number = f"{prefix}{next_number_padded}{suffix}"
-            else:
-                next_quotation_number = f"{last_number_str}-01"
-
-            return Response(
-                {
-                    "last_quotation_number": last_number_str,
-                    "last_issue_date": last_quotation.issue_date,
-                    "next_quotation_number": next_quotation_number,
-                }
-            )
-        else:
-            import datetime
-
-            year = datetime.datetime.now().year
-            return Response(
-                {
-                    "last_quotation_number": None,
-                    "last_issue_date": None,
-                    "next_quotation_number": f"QUO-{user.organization.id:02d}-{year}-0001",
-                }
-            )
+        return Response(
+            {
+                "last_quotation_number": (
+                    last_quotation.quotation_number if last_quotation else None
+                ),
+                "last_issue_date": (
+                    last_quotation.issue_date if last_quotation else None
+                ),
+                # Numbers never repeat (DocumentCounter).
+                "next_quotation_number": peek_document_number(
+                    Quotation, user.organization, "quotation_number", "QUO"
+                ),
+            }
+        )
 
     @action(detail=True, methods=["get"])
     def download(self, request, pk=None):
@@ -896,6 +1019,20 @@ class QuotationViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def convert_to_invoice(self, request, pk=None):
         quotation = self.get_object()
+
+        # An expired quote needs a new expiry date (or to be marked
+        # accepted) before it becomes an invoice (issue 75).
+        if quotation.status in ("draft", "sent", "expired") and (
+            quotation.status == "expired"
+            or (quotation.expiry_date and quotation.expiry_date < timezone.now())
+        ):
+            return Response(
+                {
+                    "error": "This quote has expired. Give it a new expiry "
+                    "date, or mark it accepted, before converting it."
+                },
+                status=400,
+            )
 
         if quotation.status == "converted" and quotation.converted_invoice_id:
             return Response(
@@ -957,6 +1094,9 @@ class QuotationViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
 class ReceiptViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = Receipt.objects.all()
     serializer_class = ReceiptSerializer
+    # A receipt is printed with the invoice it belongs to.
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    required_module = "invoices"
     filterset_fields = ["payment", "payment__booking"]
 
     @action(detail=False, methods=["post"])
@@ -1142,15 +1282,50 @@ class PaystackWebhookView(APIView):
 class GeneralExpenseViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = GeneralExpense.objects.all()
     serializer_class = GeneralExpenseSerializer
+    permission_classes = [IsAuthenticated, HasModulePermission, PlanIncludes]
+    plan_feature = "has_expenses"
+    required_module = "expenses"
     pagination_class = StandardResultsSetPagination
     filter_backends = [django_filters.DjangoFilterBackend]
     filterset_fields = {
         "expense_type": ["exact"],
+        "category": ["exact"],
         "date": ["exact", "gte", "lte"],
         "funding_source": ["exact"],
         "claim_status": ["exact"],
         "creditor": ["exact"],
     }
+
+    @action(detail=False, methods=["get"])
+    def by_category(self, request):
+        """Totals per category, for ?date__gte / ?date__lte (issue 74).
+        Rejected claims are left out, as in Analytics."""
+        from django.db.models import Sum
+
+        qs = self.filter_queryset(self.get_queryset()).exclude(claim_status="rejected")
+        labels = dict(GeneralExpense.CATEGORY_CHOICES)
+        rows = (
+            qs.order_by()
+            .values("category")
+            .annotate(total=Sum("amount"))
+            .order_by("-total")
+        )
+        return Response(
+            [
+                {
+                    "category": r["category"],
+                    "label": labels.get(r["category"], r["category"]),
+                    "total": str(r["total"] or 0),
+                }
+                for r in rows
+            ]
+        )
+
+    @action(detail=False, methods=["get"])
+    def categories(self, request):
+        return Response(
+            [{"value": v, "label": l} for v, l in GeneralExpense.CATEGORY_CHOICES]
+        )
 
     def perform_destroy(self, instance):
         from payables.services import repaid_for

@@ -1,4 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
+import {
+  CacheAge,
+  ListLoading,
+  readPageCache,
+  writePageCache,
+} from "../components/Loading";
 import { Link } from "react-router-dom";
 import {
   Bar,
@@ -202,7 +208,7 @@ const RankRow: React.FC<{
           {title}
         </span>
         {sub && (
-          <span className="block text-xs text-[var(--text-muted)] truncate">
+          <span className="block text-xs text-[var(--text-muted)] break-words">
             {sub}
           </span>
         )}
@@ -280,6 +286,8 @@ export function Analytics() {
     PRESETS[3].range(),
   );
   const [data, setData] = useState<any>(null);
+  const [retry, setRetry] = useState(0);
+  const [savedAt, setSavedAt] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [projectSort, setProjectSort] = useState<
@@ -299,10 +307,24 @@ export function Analytics() {
 
   useEffect(() => {
     let live = true;
+    const cacheName = `analytics:${range[0]}:${range[1]}`;
+    const cached = readPageCache<any>(cacheName);
+    if (cached) {
+      setData(cached.data);
+      setSavedAt(cached.savedAt);
+    } else {
+      setData(null);
+      setSavedAt(null);
+    }
     setLoading(true);
     setError(null);
     AnalyticsService.getOverview({ start: range[0], end: range[1] })
-      .then((res) => live && setData(res.data))
+      .then((res) => {
+        if (!live) return;
+        setData(res.data);
+        setSavedAt(null);
+        writePageCache(cacheName, res.data);
+      })
       .catch((e) => {
         if (!live) return;
         setError(
@@ -315,7 +337,7 @@ export function Analytics() {
     return () => {
       live = false;
     };
-  }, [range]);
+  }, [range, retry]);
 
   const sym =
     data?.currency?.symbol || localStorage.getItem("currencySymbol") || "";
@@ -346,9 +368,14 @@ export function Analytics() {
   }, [data, projectSort]);
   const products = useMemo(() => {
     const list = [...(data?.top_products || [])];
-    list.sort((a, b) => b[productSort] - a[productSort]);
+    // Ties go to the one that earned more (issue 30).
+    list.sort(
+      (a, b) =>
+        b[productSort] - a[productSort] || (b.revenue || 0) - (a.revenue || 0),
+    );
     return list;
   }, [data, productSort]);
+  const [allProducts, setAllProducts] = useState(false);
   const max = (list: any[], key: string) =>
     Math.max(1, ...list.map((x) => Math.abs(Number(x[key]) || 0)));
 
@@ -403,20 +430,25 @@ export function Analytics() {
         </div>
       </div>
 
-      {error ? (
+      <CacheAge savedAt={savedAt} refreshing={loading} />
+      {error && !data ? (
         <div className="bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-2xl p-10 text-center">
           <AlertTriangle className="w-8 h-8 text-amber-500 mx-auto mb-3" />
           <p className="text-[var(--text-main)] font-bold">{error}</p>
+          <button
+            onClick={() => setRetry((n) => n + 1)}
+            className="mt-4 px-4 py-2 rounded-xl bg-brand-primary text-[var(--text-on-brand)] text-sm font-bold"
+          >
+            Try again
+          </button>
         </div>
       ) : !data ? (
-        <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <div
-              key={i}
-              className="h-28 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-soft)] animate-pulse"
-            />
-          ))}
-        </div>
+        <ListLoading
+          what="analytics"
+          rows={3}
+          rowClassName="h-28"
+          onRetry={() => setRetry((n) => n + 1)}
+        />
       ) : (
         <div
           className={cn(
@@ -425,7 +457,7 @@ export function Analytics() {
           )}
         >
           {/* KPIs */}
-          <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-7 gap-3">
             {[
               {
                 label: "Revenue",
@@ -468,7 +500,8 @@ export function Analytics() {
                 hint: t.margin != null ? `${t.margin}% margin` : undefined,
               },
               {
-                label: "Outstanding",
+                // Unpaid right now, whatever dates are picked (issue 27).
+                label: "Clients owe you today",
                 value: money(t.outstanding),
                 sub: t.overdue_count ? (
                   <span className="text-rose-600 dark:text-rose-400 font-bold">
@@ -482,6 +515,17 @@ export function Analytics() {
                 hint: `${t.overdue_count} overdue invoice${
                   t.overdue_count === 1 ? "" : "s"
                 }`,
+              },
+              {
+                // What the business owes others today (issue 24).
+                label: "You owe others today",
+                value: money(t.owed_to_others || 0),
+                sub: (
+                  <Link to="/payables" className="text-brand-primary font-bold">
+                    See payables
+                  </Link>
+                ),
+                hint: "Paid by others, bought on credit or lent to you",
               },
               {
                 label: "Bookings",
@@ -772,26 +816,39 @@ export function Analytics() {
             >
               {products.length ? (
                 <div className="space-y-0.5">
-                  {products.slice(0, 8).map((p: any, i: number) => (
-                    <RankRow
-                      key={p.id}
-                      rank={i + 1}
-                      title={p.name}
-                      sub={`${p.bookings} booking${
-                        p.bookings === 1 ? "" : "s"
-                      } · ${p.quantity} unit${
-                        p.quantity === 1 ? "" : "s"
-                      } rented · ${money(p.revenue)}`}
-                      value={
-                        productSort === "revenue"
-                          ? money(p.revenue)
-                          : `${p[productSort]}`
-                      }
-                      share={
-                        (p[productSort] / max(products, productSort)) * 100
-                      }
-                    />
-                  ))}
+                  {products
+                    .slice(0, allProducts ? products.length : 8)
+                    .map((p: any, i: number) => (
+                      <RankRow
+                        key={p.id}
+                        rank={i + 1}
+                        title={p.name}
+                        sub={`${p.bookings} booking${
+                          p.bookings === 1 ? "" : "s"
+                        } · ${p.quantity} unit${
+                          p.quantity === 1 ? "" : "s"
+                        } rented · ${money(p.revenue)}`}
+                        value={
+                          productSort === "revenue"
+                            ? money(p.revenue)
+                            : `${p[productSort]}`
+                        }
+                        share={
+                          (p[productSort] / max(products, productSort)) * 100
+                        }
+                      />
+                    ))}
+                  {products.length > 8 && (
+                    <button
+                      type="button"
+                      onClick={() => setAllProducts((v) => !v)}
+                      className="mt-2 text-xs font-bold text-brand-primary"
+                    >
+                      {allProducts
+                        ? "Show top 8"
+                        : `Show all ${products.length}`}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <Empty>No rentals booked in this period.</Empty>
@@ -1030,7 +1087,10 @@ export function Analytics() {
 
           <p className="text-xs text-[var(--text-muted)]">
             Revenue counts issued, part-paid and paid invoices by issue date.
-            Cash collected counts completed payments by payment date. Expenses
+            Bookings count by pickup date, so an invoice issued now for a later
+            pickup shows here but its booking shows in its pickup period.
+            Outstanding is what is unpaid today, whatever dates you pick. Cash
+            collected counts completed payments by payment date. Expenses
             include project and general expenses. Projects are placed in a
             period by their start date. Vendor ratings are all-time.
           </p>

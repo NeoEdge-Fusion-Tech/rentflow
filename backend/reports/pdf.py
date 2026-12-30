@@ -247,7 +247,13 @@ def _header(report, st, brand):
     text = [
         _p(f"{report.year} {report.get_report_type_display()}", st["title"]),
         _p(
-            f"{org.name}  ·  1 Jan – 31 Dec {report.year}  ·  Generated {generated:%d %b %Y}",
+            f"{org.name}  ·  1 Jan – "
+            + (
+                f"{generated:%d %b} {report.year} (so far)"
+                if getattr(report, "so_far", False)
+                else f"31 Dec {report.year}"
+            )
+            + f"  ·  Generated {generated:%d %b %Y}",
             st["sub"],
         ),
     ]
@@ -539,6 +545,39 @@ def _financial_story(data, st, f, tint):
             tint,
         )
     )
+    pay = data.get("payables")
+    if pay:
+        story.append(Paragraph("What the business owes", st["h2"]))
+        story.append(
+            _kpi_grid(
+                [
+                    ("New debts this year", f.money(pay["new_debts"]), None),
+                    ("Repaid this year", f.money(pay["repaid"]), None),
+                    (
+                        "Still owed",
+                        f.money(pay["owed_now"]),
+                        "When the report was made",
+                    ),
+                ],
+                st,
+            )
+        )
+        if pay["top_creditors"]:
+            story.append(Spacer(1, 6))
+            story.append(
+                _table(
+                    ["Owed to", "Still owed"],
+                    [
+                        [c["name"], f.money(c["outstanding"])]
+                        for c in pay["top_creditors"]
+                    ],
+                    st,
+                    [3, 1],
+                    tint,
+                )
+            )
+        story.append(Spacer(1, 10))
+
     q = data["quotations"]
     story.append(Paragraph("Quotations", st["h2"]))
     story.append(

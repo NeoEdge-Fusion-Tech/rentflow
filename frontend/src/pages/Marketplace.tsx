@@ -1,3 +1,5 @@
+import { ProductPhoto } from "../components/ProductPhoto";
+import { cn } from "@/src/utils";
 import React, { useState, useEffect } from "react";
 import {
   Search,
@@ -59,6 +61,10 @@ export function Marketplace() {
   const [inStockOnly, setInStockOnly] = useState(false);
   const [selectedCurrencies, setSelectedCurrencies] = useState<string[]>([]);
   const [country, setCountry] = useState("");
+  // Signed-in users get a way back to the app, not a sign-in prompt (S10).
+  const signedIn = Boolean(
+    localStorage.getItem("token") || sessionStorage.getItem("token"),
+  );
   const [city, setCity] = useState("");
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [showAllTags, setShowAllTags] = useState(false);
@@ -286,10 +292,10 @@ export function Marketplace() {
           <div className="flex lg:hidden items-center gap-1.5 shrink-0">
             <ThemeToggle className="bg-transparent border-0 shadow-none p-2 rounded-full hover:bg-[var(--border-subtle)]" />
             <button
-              onClick={() => navigate("/login")}
+              onClick={() => navigate(signedIn ? "/dashboard" : "/login")}
               className="px-3 py-2 text-sm font-bold bg-brand-primary text-white rounded-xl hover:opacity-90 transition-opacity whitespace-nowrap"
             >
-              Sign In
+              {signedIn ? "Back to app" : "Sign In"}
             </button>
           </div>
 
@@ -301,18 +307,29 @@ export function Marketplace() {
             >
               Pricing
             </button>
-            <button
-              onClick={() => navigate("/login")}
-              className="px-4 py-2 text-sm font-bold bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] hover:bg-[var(--border-subtle)] rounded-xl transition-all shadow-sm"
-            >
-              Sign In
-            </button>
-            <button
-              onClick={() => navigate("/register")}
-              className="px-4 py-2 text-sm font-bold bg-brand-primary text-white rounded-xl hover:bg-brand-accent transition-colors shadow-sm shadow-brand-primary/20"
-            >
-              Get Started
-            </button>
+            {signedIn ? (
+              <button
+                onClick={() => navigate("/dashboard")}
+                className="px-4 py-2 text-sm font-bold bg-brand-primary text-white rounded-xl hover:bg-brand-accent transition-colors shadow-sm shadow-brand-primary/20"
+              >
+                Back to app
+              </button>
+            ) : (
+              <>
+                <button
+                  onClick={() => navigate("/login")}
+                  className="px-4 py-2 text-sm font-bold bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] hover:bg-[var(--border-subtle)] rounded-xl transition-all shadow-sm"
+                >
+                  Sign In
+                </button>
+                <button
+                  onClick={() => navigate("/register")}
+                  className="px-4 py-2 text-sm font-bold bg-brand-primary text-white rounded-xl hover:bg-brand-accent transition-colors shadow-sm shadow-brand-primary/20"
+                >
+                  Get Started
+                </button>
+              </>
+            )}
           </div>
         </div>
       </header>
@@ -622,14 +639,10 @@ export function Marketplace() {
                     className="bg-[var(--bg-surface)] rounded-3xl overflow-hidden hover:shadow-2xl transition-all duration-300 group cursor-pointer border border-[var(--border-soft)] flex flex-col h-full transform hover:-translate-y-1"
                   >
                     <div className="aspect-[4/3] bg-[var(--bg-app)] relative overflow-hidden flex items-center justify-center">
-                      <img
-                        src={`https://picsum.photos/seed/${product.product_id}/600/450`}
+                      <ProductPhoto
+                        src={product.image}
                         alt={product.name}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700 ease-out"
-                        onError={(e) => {
-                          (e.target as HTMLImageElement).src =
-                            "https://placehold.co/600x450/1e293b/475569?text=Product";
-                        }}
                       />
                       <button
                         type="button"
@@ -673,11 +686,16 @@ export function Marketplace() {
 
                       <div className="flex items-end justify-between mt-auto pt-4 border-t border-[var(--border-soft)]">
                         <div>
-                          <p className="text-xs font-bold text-[var(--text-muted)] opacity-70 uppercase tracking-wider mb-1">
-                            Starting From
-                          </p>
+                          {Number(price) > 0 && (
+                            <p className="text-xs font-bold text-[var(--text-muted)] opacity-70 uppercase tracking-wider mb-1">
+                              Starting From
+                            </p>
+                          )}
                           <p
-                            className="font-black text-2xl text-[var(--text-main)] leading-none"
+                            className={cn(
+                              "font-black text-[var(--text-main)] leading-none",
+                              Number(price) > 0 ? "text-2xl" : "text-base",
+                            )}
                             style={{ fontFamily: "'Noto Sans', sans-serif" }}
                           >
                             {formatPrice(product, price)}
@@ -718,14 +736,10 @@ export function Marketplace() {
           >
             {/* Image Side */}
             <div className="w-full md:w-1/2 h-44 sm:h-64 md:h-auto bg-[var(--bg-app)] relative shrink-0">
-              <img
-                src={`https://picsum.photos/seed/${selectedProduct.product_id}/800/800`}
+              <ProductPhoto
+                src={selectedProduct.image}
                 alt={selectedProduct.name}
                 className="w-full h-full object-cover"
-                onError={(e) => {
-                  (e.target as HTMLImageElement).src =
-                    "https://placehold.co/800x800/1e293b/475569?text=Product";
-                }}
               />
               <button
                 onClick={() => setSelectedProduct(null)}

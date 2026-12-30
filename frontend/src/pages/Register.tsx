@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { firstError, passwordProblem } from "../components/PasswordField";
 import { useNavigate } from "react-router-dom";
 import { Eye, EyeOff } from "lucide-react";
 import { AuthService, CurrencyService } from "../api";
@@ -32,15 +33,24 @@ export function Register() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const problem = passwordProblem(formData.password);
+    if (problem) return setError(problem);
     setLoading(true);
     setError("");
     try {
-      await AuthService.register(formData);
-      navigate(`/verify-email?email=${encodeURIComponent(formData.email)}`);
+      const res = await AuthService.register(formData);
+      const failed = res?.data?.code_sent === false;
+      navigate(
+        `/verify-email?email=${encodeURIComponent(formData.email)}${
+          failed ? "&sent=0" : ""
+        }`,
+      );
     } catch (err: any) {
       setError(
-        err.response?.data?.email?.[0] ||
+        firstError(
+          err.response?.data,
           "Registration failed. Please try again.",
+        ),
       );
     } finally {
       setLoading(false);
@@ -176,6 +186,16 @@ export function Register() {
                     {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
                   </button>
                 </div>
+                <p
+                  className={`mt-1 text-xs ${
+                    formData.password && passwordProblem(formData.password)
+                      ? "text-rose-500"
+                      : "text-[var(--text-muted)]"
+                  }`}
+                >
+                  {(formData.password && passwordProblem(formData.password)) ||
+                    "At least 8 characters, not only numbers."}
+                </p>
               </div>
 
               <div>

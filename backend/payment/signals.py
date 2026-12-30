@@ -1,4 +1,5 @@
-from django.db.models.signals import post_delete, post_save
+from django.core.signals import request_started
+from django.db.models.signals import post_delete, post_save, pre_delete
 from django.dispatch import receiver
 from inventory.models import Booking
 from .models import Payment, Invoice, Receipt
@@ -28,36 +29,41 @@ def _apply_invoice_totals(invoice):
     return ["subtotal", "tax_amount", "total_amount"]
 
 
+def booking_invoice_defaults(booking):
+    org = booking.organization
+    default_bank = (
+        org.bank_accounts.order_by("bank_account_id").first() if org else None
+    )
+    return {
+        "client": booking.client,
+        "currency": org.currency if org else None,
+        "bank_account": default_bank,
+        "show_bank_details": True,
+        "title": booking.booking_title or "Invoice",
+        "event_date": booking.pickup_date or booking.booking_date,
+        "discount_amount": booking.discount_amount or 0,
+        "discount_percentage": booking.discount_percentage or 0,
+        "total_amount": booking.total_amount,
+        "notes": "Thank you for your service",
+        "status": "issued",
+        "created_by": booking.created_by,
+    }
+
+
 @receiver(post_save, sender=Booking)
 def create_invoice_on_booking_creation(sender, instance, created, **kwargs):
     """
-    Automatically create an Invoice record when a booking is created.
+    An owner's own booking gets its invoice straight away. A store request
+    gets one only when the customer agrees (inventory/store_flow.py), so
+    requests are never revenue.
     """
     if created:
-        default_bank = (
-            instance.organization.bank_accounts.order_by("bank_account_id").first()
-            if instance.organization
-            else None
-        )
+        if instance.source == "store":
+            return
         Invoice.objects.get_or_create(
             booking=instance,
             organization=instance.organization,
-            defaults={
-                "client": instance.client,
-                "currency": (
-                    instance.organization.currency if instance.organization else None
-                ),
-                "bank_account": default_bank,
-                "show_bank_details": True,
-                "title": instance.booking_title or "Invoice",
-                "event_date": instance.pickup_date or instance.booking_date,
-                "discount_amount": instance.discount_amount or 0,
-                "discount_percentage": instance.discount_percentage or 0,
-                "total_amount": instance.total_amount,
-                "notes": "Thank you for your service",
-                "status": "issued",
-                "created_by": instance.created_by,
-            },
+            defaults=booking_invoice_defaults(instance),
         )
     else:
         # Keep the invoice in step with booking discounts and payments. The
@@ -123,8 +129,12 @@ def _unit_line_item_name(product, unit):
 
 
 def sync_booking_items_to_invoice(booking):
-    from inventory.batching import defer_invoice_sync
+    from inventory.batching import being_deleted, defer_invoice_sync
 
+    # A booking that is being deleted takes its invoice with it: nothing to
+    # rebuild (inventory/batching.py).
+    if being_deleted(booking.pk):
+        return
     # While a whole booking is being saved, rebuild its invoice once at the
     # end (inventory/batching.py), not once per line and unit.
     if defer_invoice_sync(booking.pk):
@@ -205,6 +215,29 @@ def sync_booking_items_to_invoice(booking):
     invoice.save(update_fields=_apply_invoice_totals(invoice))
 
 
+@receiver(pre_delete, sender=Booking)
+def mark_booking_deleting(sender, instance, **kwargs):
+    from inventory.batching import start_deleting
+
+    start_deleting(instance.pk)
+
+
+@receiver(post_delete, sender=Booking)
+def unmark_booking_deleting(sender, instance, **kwargs):
+    from inventory.batching import done_deleting
+
+    done_deleting(instance.pk)
+
+
+@receiver(request_started)
+def forget_failed_deletes(sender, **kwargs):
+    # A delete that failed and rolled back never reaches post_delete; don't
+    # let its mark outlive the request on this worker thread.
+    from inventory.batching import clear_deleting
+
+    clear_deleting()
+
+
 @receiver(post_save, sender=BookingItem)
 def update_invoice_on_booking_item_save(sender, instance, **kwargs):
     if instance.booking:
@@ -233,3 +266,15 @@ def update_invoice_on_booking_item_unit_delete(sender, instance, **kwargs):
 # No signal makes up payments. An invoice or booking is paid because its
 # Payment records add up (payment/ledger.py); a status alone never creates
 # money. Marking paid by hand goes through record_payment for what is left.
+
+
+@receiver(pre_delete, sender=Invoice)
+def reopen_quote_when_its_invoice_goes(sender, instance, **kwargs):
+    """A quote converted into this invoice is no longer converted once the
+    invoice is deleted: back to accepted, so it can be converted again or
+    deleted, and isn't counted as won (issue 76)."""
+    from .models import Quotation
+
+    Quotation.objects.filter(converted_invoice=instance, status="converted").update(
+        status="accepted", converted_at=None
+    )

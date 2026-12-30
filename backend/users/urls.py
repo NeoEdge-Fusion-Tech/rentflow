@@ -3,6 +3,8 @@ from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from .views import (
+    AcceptInviteAPIView,
+    DeletionLogAPIView,
     OrganizationViewSet,
     SubscriptionViewSet,
     SubscriptionPlanViewSet,
@@ -116,5 +118,7 @@ urlpatterns = [
         name="budget-calculator-export",
     ),
     path("global-config/", GlobalConfigAPIView.as_view(), name="global_config"),
+    path("deletion-log/", DeletionLogAPIView.as_view(), name="deletion-log"),
+    path("accept-invite/", AcceptInviteAPIView.as_view(), name="accept-invite"),
     path("", include(router.urls)),
 ]

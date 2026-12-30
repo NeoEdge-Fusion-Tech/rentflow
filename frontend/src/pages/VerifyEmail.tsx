@@ -8,6 +8,8 @@ export function VerifyEmail() {
   const location = useLocation();
   const searchParams = new URLSearchParams(location.search);
   const email = searchParams.get("email") || "";
+  // ?sent=0: the code email failed, so don't claim it was sent.
+  const [codeSent, setCodeSent] = useState(searchParams.get("sent") !== "0");
 
   const [code, setCode] = useState("");
   const [loading, setLoading] = useState(false);
@@ -45,6 +47,7 @@ export function VerifyEmail() {
     setSuccess("");
     try {
       await AuthService.resendVerifyEmail({ email });
+      setCodeSent(true);
       setSuccess("A new verification code has been sent to your email.");
     } catch (err: any) {
       setError(
@@ -66,10 +69,15 @@ export function VerifyEmail() {
             Verify your email
           </h2>
           <p className="mt-2 text-center text-sm text-[var(--text-muted)]">
-            We sent a 6-digit code to{" "}
+            {codeSent
+              ? "We sent a 6-digit code to "
+              : "We couldn't send a code to "}
             <span className="font-semibold text-[var(--text-main)]">
               {email}
             </span>
+            {codeSent
+              ? ". It lasts 15 minutes."
+              : '. Press "Resend it" below to try again.'}
           </p>
         </div>
         <form className="mt-8 space-y-6" onSubmit={handleSubmit}>

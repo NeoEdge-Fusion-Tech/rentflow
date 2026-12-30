@@ -18,6 +18,8 @@ export function ClientPicker({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState("");
+  // Same phone or email as an existing client: offer to use that one.
+  const [duplicateId, setDuplicateId] = useState<number | null>(null);
   const [formData, setFormData] = useState({
     client_type: "business",
     first_name: "",
@@ -30,6 +32,7 @@ export function ClientPicker({
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    setDuplicateId(null);
     try {
       setIsSaving(true);
       const res = await ClientService.create(formData);
@@ -45,7 +48,17 @@ export function ClientPicker({
         phone_number: "",
       });
     } catch (err: any) {
-      setError(err.response?.data?.email?.[0] || "Failed to create client.");
+      const data = err.response?.data || {};
+      if (data.duplicate) {
+        setError(String(data.duplicate));
+        setDuplicateId(Number(data.duplicate_client_id) || null);
+      } else {
+        setError(
+          data.phone_number?.[0] ||
+            data.email?.[0] ||
+            "Failed to create client.",
+        );
+      }
     } finally {
       setIsSaving(false);
     }
@@ -67,6 +80,10 @@ export function ClientPicker({
           {clients
             .filter(
               (c) =>
+                // Inactive clients aren't offered, unless already chosen
+                // (issue 48).
+                (c.status !== "inactive" ||
+                  String(c.client_id) === String(value ?? "")) &&
                 (c.email || "").toLowerCase() !== "sunnexajayi@gmail.com" &&
                 (c.contact_email || "").toLowerCase() !==
                   "sunnexajayi@gmail.com",
@@ -125,6 +142,20 @@ export function ClientPicker({
                 {error && (
                   <div className="px-4 py-3 bg-rose-500/10 text-rose-500 border border-rose-500/20 rounded-xl text-sm font-medium">
                     {error}
+                    {duplicateId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChange(duplicateId);
+                          setIsModalOpen(false);
+                          setDuplicateId(null);
+                          setError("");
+                        }}
+                        className="block mt-2 font-bold underline"
+                      >
+                        Use that client
+                      </button>
+                    )}
                   </div>
                 )}
 

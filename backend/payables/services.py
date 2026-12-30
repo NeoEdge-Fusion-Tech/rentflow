@@ -158,7 +158,7 @@ def debts(org, creditor=None, statuses=(FundedExpense.CLAIM_APPROVED,)):
         if creditor is not None:
             qs = qs.filter(creditor=creditor)
         if kind == "event":
-            qs = qs.select_related("event")
+            qs = qs.select_related("event", "vendor")
         records = list(qs)
         repaid = repaid_map(kind, [e.pk for e in records])
         for e in records:
