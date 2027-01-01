@@ -20,8 +20,12 @@ from analytics.views import (
     Period,
     _client_name,
     _num,
+    billed_invoices,
+    home_currency,
+    is_home_currency,
     money_totals,
     org_payments,
+    other_currency_totals,
 )
 from events.models import Event, ExpenseLineItem
 from inventory.models import (
@@ -141,14 +145,8 @@ def build_financial_report(org, year):
 
     # ---- Monthly / quarterly --------------------------------------------
     months = [defaultdict(lambda: ZERO) for _ in range(12)]
-    invoices = list(
-        Invoice.objects.filter(
-            organization=org,
-            status__in=BILLED,
-            issue_date__gte=p.start_dt,
-            issue_date__lt=p.end_dt,
-        ).select_related("client")
-    )
+    # The business's own currency only; others are listed apart.
+    invoices = list(billed_invoices(org, p).select_related("client"))
     for inv in invoices:
         months[_month_key(p.local(inv.issue_date))]["revenue"] += (
             inv.total_amount or ZERO
@@ -334,7 +332,10 @@ def build_financial_report(org, year):
     invoice_status = defaultdict(lambda: {"count": 0, "amount": ZERO})
     for st, amt in (
         Invoice.objects.filter(
-            organization=org, issue_date__gte=p.start_dt, issue_date__lt=p.end_dt
+            home_currency(org),
+            organization=org,
+            issue_date__gte=p.start_dt,
+            issue_date__lt=p.end_dt,
         )
         .exclude(status="draft")
         .values_list("status", "total_amount")
@@ -353,7 +354,12 @@ def build_financial_report(org, year):
         if not p.has(d):
             continue
         rev = sum(
-            (i.total_amount for i in ev.invoices.all() if i.status in BILLED), ZERO
+            (
+                i.total_amount
+                for i in ev.invoices.all()
+                if i.status in BILLED and is_home_currency(org, i)
+            ),
+            ZERO,
         )
         exp = sum(
             (e.amount for e in ev.expenses.all() if e.claim_status != "rejected"),
@@ -375,7 +381,10 @@ def build_financial_report(org, year):
     # ---- Quotations -------------------------------------------------------
     quotes = list(
         Quotation.objects.filter(
-            organization=org, issue_date__gte=p.start_dt, issue_date__lt=p.end_dt
+            home_currency(org),
+            organization=org,
+            issue_date__gte=p.start_dt,
+            issue_date__lt=p.end_dt,
         )
         .exclude(status__in=("draft", "cancelled"))
         .values_list("status", "total_amount")
@@ -426,6 +435,8 @@ def build_financial_report(org, year):
         "currency": _currency(org),
         "period": {"start": p.start.isoformat(), "end": p.end.isoformat()},
         "summary": summary,
+        # Invoiced in other currencies, in their own currency (not converted).
+        "other_currencies": other_currency_totals(org, p),
         "payables": payables,
         "previous": previous,
         "changes": changes,

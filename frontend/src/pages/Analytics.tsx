@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import { AnalyticsService } from "../api";
 import { useVisibility } from "../context/VisibilityContext";
+import { OtherCurrencies } from "../components/OtherCurrencies";
 import { cn } from "../utils";
 
 /* ------------------------------------------------------------------ */
@@ -556,6 +557,11 @@ export function Analytics() {
               </div>
             ))}
           </div>
+
+          <OtherCurrencies
+            rows={data.other_currencies}
+            hidden={isRevenueHidden}
+          />
 
           {/* Monthly chart */}
           <Card title="Revenue, expenses and profit by month" icon={BarChart3}>

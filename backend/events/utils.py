@@ -50,7 +50,7 @@ def compute_period_totals(organization, start, end):
         )
 
     for item in (
-        billed_invoices(organization, period)
+        billed_invoices(organization, period, all_currencies=True)
         .values("currency__symbol")
         .annotate(total=Sum("total_amount"))
     ):
@@ -61,7 +61,7 @@ def compute_period_totals(organization, start, end):
     from analytics.views import credit_notes
 
     for item in (
-        credit_notes(organization, period)
+        credit_notes(organization, period, all_currencies=True)
         .values("invoice__currency__symbol")
         .annotate(total=Sum("amount"))
     ):

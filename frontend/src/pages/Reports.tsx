@@ -33,6 +33,7 @@ import {
 } from "lucide-react";
 import { AuthService, ReportService } from "../api";
 import { PdfViewerModal } from "../components/PdfViewerModal";
+import { OtherCurrencies } from "../components/OtherCurrencies";
 import { useVisibility } from "../context/VisibilityContext";
 import { useNotification } from "../context/NotificationContext";
 import { cn } from "../utils";
@@ -899,6 +900,8 @@ function FinancialView({ report }: { report: ReportSummary & { data: any } }) {
           />
         )}
       </div>
+
+      <OtherCurrencies rows={d.other_currencies} hidden={f.hidden} />
 
       <Section title="Monthly revenue, expenses and profit" icon={CalendarDays}>
         {!f.hidden && (

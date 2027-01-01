@@ -267,3 +267,65 @@ class Stage7MoneyTests(PayablesTestCase):
             creditor=cid,
         )
         self.assertEqual(exp["creditor"], cid)
+
+    def test_other_currencies_are_kept_apart(self):
+        from analytics.views import Period, billed_revenue
+        from reports.builders import build_financial_report
+        from users.models import Currency
+
+        ngn, _ = Currency.objects.get_or_create(
+            code="NGN", defaults={"name": "Naira", "symbol": "₦"}
+        )
+        usd, _ = Currency.objects.get_or_create(
+            code="USD", defaults={"name": "US dollar", "symbol": "$"}
+        )
+        self.org.currency = ngn
+        self.org.save()
+        Invoice.objects.create(
+            organization=self.org, status="issued", total_amount=Decimal("50000")
+        )
+        Invoice.objects.create(
+            organization=self.org,
+            status="issued",
+            total_amount=Decimal("50000"),
+            currency=ngn,
+        )
+        dollars = Invoice.objects.create(
+            organization=self.org,
+            status="issued",
+            total_amount=Decimal("300"),
+            currency=usd,
+        )
+        Payment.objects.create(
+            organization=self.org,
+            invoice_record=dollars,
+            amount=Decimal("100"),
+            status="completed",
+        )
+        today = timezone.localdate()
+        p = Period(today.replace(day=1), today, timezone.get_current_timezone())
+        self.assertEqual(billed_revenue(self.org, p), Decimal("100000"))
+
+        data = build_financial_report(self.org, today.year)
+        self.assertEqual(data["summary"]["revenue"], 100000.0)
+        self.assertEqual(data["summary"]["collected"], 0.0)
+        self.assertEqual(data["summary"]["outstanding"], 100000.0)
+        self.assertEqual(
+            data["other_currencies"],
+            [
+                {
+                    "code": "USD",
+                    "symbol": "$",
+                    "invoice_count": 1,
+                    "revenue": 300.0,
+                    "collected": 100.0,
+                    "outstanding": 200.0,
+                }
+            ],
+        )
+        res = self.api(self.admin).get("/api/analytics/overview/")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["other_currencies"][0]["code"], "USD")
+        # Both print, in their own currency.
+        pdf = self.api(self.admin).get(f"/api/reports/annual/now/?year={today.year}")
+        self.assertEqual(pdf.status_code, 200)

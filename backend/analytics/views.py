@@ -99,36 +99,104 @@ class Period:
         )
 
 
-def org_payments(org):
-    """Completed payments, wherever the organization is recorded."""
-    return Payment.objects.filter(
+def home_currency(org, prefix=""):
+    """Records in the business's own currency. No currency set means the
+    business's own. Amounts in other currencies are never added to these
+    totals: there is no exchange rate to convert them with, so they are
+    reported on their own (see other_currency_totals)."""
+    q = Q(**{f"{prefix}currency__isnull": True})
+    if getattr(org, "currency_id", None):
+        q |= Q(**{f"{prefix}currency_id": org.currency_id})
+    return q
+
+
+def is_home_currency(org, obj):
+    return obj.currency_id is None or obj.currency_id == getattr(
+        org, "currency_id", None
+    )
+
+
+def org_payments(org, all_currencies=False):
+    """Completed payments, wherever the organization is recorded. Only those
+    in the business's own currency unless all_currencies (a payment with no
+    invoice is in the business's currency)."""
+    qs = Payment.objects.filter(
         Q(organization=org)
         | Q(booking__organization=org)
         | Q(invoice_record__organization=org),
         status="completed",
-    ).distinct()
+    )
+    if not all_currencies:
+        qs = qs.filter(
+            Q(invoice_record__isnull=True) | home_currency(org, "invoice_record__")
+        )
+    return qs.distinct()
 
 
-def billed_invoices(org, p):
+def billed_invoices(org, p, all_currencies=False):
     """The invoices that count as revenue in a period: every issued, part
     paid or paid invoice, by issue date, whether it came from a booking, a
-    project or neither. The Dashboard and annual reports use the same rule."""
-    return Invoice.objects.filter(
+    project or neither. The Dashboard and annual reports use the same rule.
+    Only the business's own currency unless all_currencies."""
+    qs = Invoice.objects.filter(
         organization=org,
         status__in=BILLED,
         issue_date__gte=p.start_dt,
         issue_date__lt=p.end_dt,
     )
+    return qs if all_currencies else qs.filter(home_currency(org))
 
 
-def credit_notes(org, p):
+def credit_notes(org, p, all_currencies=False):
     """Credit notes issued in a period: they take revenue back from the
     invoices they correct, in the month they're issued."""
     from payment.models import CreditNote
 
-    return CreditNote.objects.filter(
+    qs = CreditNote.objects.filter(
         organization=org, issue_date__gte=p.start_dt, issue_date__lt=p.end_dt
     )
+    return qs if all_currencies else qs.filter(home_currency(org, "invoice__"))
+
+
+def other_currency_totals(org, p):
+    """Invoices in a period in currencies other than the business's own, one
+    row per currency, in that currency. Kept apart from every total."""
+    rows = {}
+    invoices = (
+        billed_invoices(org, p, all_currencies=True)
+        .exclude(home_currency(org))
+        .select_related("currency")
+    )
+    for inv in invoices:
+        c = inv.currency
+        r = rows.setdefault(
+            c.pk,
+            {
+                "code": c.code,
+                "symbol": c.symbol or f"{c.code} ",
+                "invoice_count": 0,
+                "revenue": ZERO,
+                "collected": ZERO,
+                "outstanding": ZERO,
+            },
+        )
+        r["invoice_count"] += 1
+        r["revenue"] += inv.net_total or ZERO
+        if inv.status != "paid":
+            r["outstanding"] += max(ZERO, (inv.net_total or ZERO) - inv.amount_paid)
+    for amount, cid in (
+        org_payments(org, all_currencies=True)
+        .filter(payment_date__gte=p.start_dt, payment_date__lt=p.end_dt)
+        .exclude(invoice_record__isnull=True)
+        .exclude(home_currency(org, "invoice_record__"))
+        .values_list("amount", "invoice_record__currency_id")
+    ):
+        if cid in rows:
+            rows[cid]["collected"] += amount or ZERO
+    return [
+        {k: _num(v) if isinstance(v, Decimal) else v for k, v in r.items()}
+        for r in sorted(rows.values(), key=lambda r: r["code"])
+    ]
 
 
 def billed_revenue(org, p):
@@ -231,14 +299,7 @@ class AnalyticsOverviewView(APIView):
         def bucket(d):
             return f"{d.year:04d}-{d.month:02d}" if p.has(d) else None
 
-        invoices = list(
-            Invoice.objects.filter(
-                organization=org,
-                status__in=BILLED,
-                issue_date__gte=p.start_dt,
-                issue_date__lt=p.end_dt,
-            ).select_related("client")
-        )
+        invoices = list(billed_invoices(org, p).select_related("client"))
         for inv in invoices:
             k = bucket(p.local(inv.issue_date))
             if k:
@@ -293,7 +354,12 @@ class AnalyticsOverviewView(APIView):
             if not p.has(d):
                 continue
             rev = sum(
-                (i.total_amount for i in ev.invoices.all() if i.status in BILLED), ZERO
+                (
+                    i.total_amount
+                    for i in ev.invoices.all()
+                    if i.status in BILLED and is_home_currency(org, i)
+                ),
+                ZERO,
             )
             exp = sum(
                 (e.amount for e in ev.expenses.all() if e.claim_status != "rejected"),
@@ -464,7 +530,9 @@ class AnalyticsOverviewView(APIView):
         # ---- Other insights -------------------------------------------------
         now = timezone.now()
         open_invoices = Invoice.objects.filter(
-            organization=org, status__in=("issued", "partially_paid")
+            home_currency(org),
+            organization=org,
+            status__in=("issued", "partially_paid"),
         )
         outstanding = overdue = ZERO
         overdue_count = 0
@@ -480,7 +548,10 @@ class AnalyticsOverviewView(APIView):
         invoice_status = defaultdict(lambda: {"count": 0, "amount": ZERO})
         for st, amt in (
             Invoice.objects.filter(
-                organization=org, issue_date__gte=p.start_dt, issue_date__lt=p.end_dt
+                home_currency(org),
+                organization=org,
+                issue_date__gte=p.start_dt,
+                issue_date__lt=p.end_dt,
             )
             .exclude(status="draft")
             .values_list("status", "total_amount")
@@ -564,6 +635,8 @@ class AnalyticsOverviewView(APIView):
                     "symbol": getattr(currency, "symbol", "") or "",
                 },
                 "totals": totals,
+                # Invoiced in other currencies: not in the totals (no rates).
+                "other_currencies": other_currency_totals(org, p),
                 "changes": changes,
                 "monthly": monthly,
                 "highlights": highlights,

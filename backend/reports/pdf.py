@@ -320,6 +320,43 @@ def _financial_story(data, st, f, tint):
         )
     )
 
+    others = data.get("other_currencies") or []
+    if others:
+        # Shown in their own currency: never converted or added to the
+        # totals above. Codes, not symbols, so every currency prints.
+        def _in(code, v):
+            return f"{code} {float(v or 0):,.2f}"
+
+        story.append(Spacer(1, 6))
+        story.append(Paragraph("Invoiced in other currencies", st["h2"]))
+        story.append(
+            _p(
+                "Not included in the figures above: they are in another "
+                "currency and are not converted.",
+                st["small"],
+            )
+        )
+        story.append(Spacer(1, 4))
+        story.append(
+            _table(
+                ["Currency", "Invoices", "Invoiced", "Collected", "Clients still owe"],
+                [
+                    [
+                        o["code"],
+                        str(o["invoice_count"]),
+                        _in(o["code"], o["revenue"]),
+                        _in(o["code"], o["collected"]),
+                        _in(o["code"], o["outstanding"]),
+                    ]
+                    for o in others
+                ],
+                st,
+                [1, 1, 2, 2, 2],
+                tint,
+            )
+        )
+        story.append(Spacer(1, 10))
+
     h = data["highlights"]
     notes = []
     if h.get("best_revenue_month"):
