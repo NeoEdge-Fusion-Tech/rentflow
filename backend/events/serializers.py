@@ -7,6 +7,21 @@ from feedback.models import FeedbackForm, ProjectFeedback
 from .models import Event, ExpenseLineItem, ChecklistTask, VendorReview
 
 
+def sees_project_money(user):
+    """Revenue, profit and totals: roles that may see Reports."""
+    from users.permissions import user_can
+
+    return user_can(user, "reports")
+
+
+def sees_project_expenses(user):
+    """A project's cost list: roles with Expenses or Reports. Others see only
+    the costs they logged themselves (their claims)."""
+    from users.permissions import user_can
+
+    return user_can(user, "expenses") or user_can(user, "reports")
+
+
 class ExpenseLineItemSerializer(
     TenantSerializerMixin, FundingFieldsMixin, serializers.ModelSerializer
 ):
@@ -129,6 +144,27 @@ class EventSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         extra_kwargs = {
             "invoices": {"required": False},
         }
+
+    MONEY_FIELDS = (
+        "revenue",
+        "total_expenses",
+        "profit",
+        "amount_received",
+        "amount_unpaid",
+    )
+
+    def to_representation(self, instance):
+        """Money totals only for roles that may see Reports (Operations
+        doesn't): they get the project and its tasks without amounts."""
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        if request is not None and not sees_project_money(request.user):
+            for key in self.MONEY_FIELDS:
+                data.pop(key, None)
+            for inv in data.get("invoices_data") or []:
+                inv.pop("total_amount", None)
+            data["money_hidden"] = True
+        return data
 
     def get_tasks(self, obj):
         """Top-level tasks: how many, done, late, and the next one due.

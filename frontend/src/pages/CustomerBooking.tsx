@@ -699,7 +699,7 @@ function Shell({
   shop?: Page["shop"];
 }) {
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="light-surface min-h-screen bg-slate-50 text-slate-900">
       <header className="bg-white border-b border-slate-200">
         <div className="max-w-xl mx-auto px-4 py-4 flex items-center gap-3">
           {shop?.logo ? (

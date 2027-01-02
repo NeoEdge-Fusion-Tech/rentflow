@@ -277,6 +277,14 @@ class ExpenseLineItemViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         "creditor",
     ]
 
+    def get_queryset(self):
+        from events.serializers import sees_project_expenses
+
+        qs = super().get_queryset()
+        if not sees_project_expenses(self.request.user):
+            qs = qs.filter(created_by=self.request.user)
+        return qs
+
     def perform_destroy(self, instance):
         from payables.services import repaid_for
         from rest_framework.exceptions import ValidationError

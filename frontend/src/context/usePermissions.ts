@@ -125,3 +125,16 @@ export function canSeeMoney(currentUser: any): boolean {
   const perms = currentUser.active_role_permissions || {};
   return (perms._all || []).includes("read") || allows(perms.reports, "read");
 }
+
+/** May this user see a project's costs (Expenses & P&L)? Expenses or
+ * Reports; Operations can't. */
+export function canSeeProjectExpenses(currentUser: any): boolean {
+  if (!currentUser) return false;
+  if (currentUser.is_superuser || currentUser.role === "admin") return true;
+  const perms = currentUser.active_role_permissions || {};
+  return (
+    (perms._all || []).includes("read") ||
+    allows(perms.expenses, "read") ||
+    allows(perms.reports, "read")
+  );
+}

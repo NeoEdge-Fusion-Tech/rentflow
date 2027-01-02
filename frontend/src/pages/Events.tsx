@@ -65,6 +65,8 @@ export function Events() {
   const { isRevenueHidden, toggleRevenueVisibility } = useVisibility();
   const { showNotification, showConfirm } = useNotification();
   const [events, setEvents] = useState<any[]>([]);
+  // Roles without Reports (e.g. Operations) get projects without money.
+  const moneyHidden = events.some((e) => e.money_hidden);
   const [invoices, setInvoices] = useState<any[]>([]);
   const [feedbackForms, setFeedbackForms] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -395,67 +397,70 @@ export function Events() {
                   <TaskChip progress={ev.tasks} />
                 </div>
 
-                <div className="space-y-2 pt-4 border-t border-[var(--border-subtle)]">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-wider shrink-0">
-                      Revenue
-                    </span>
-                    <span className="text-sm font-bold text-[var(--text-main)] text-right truncate flex items-center justify-end">
-                      <RevenueDisplay
-                        amount={`${defaultCurrencySymbol}${formatCurrency(
-                          ev.revenue,
-                        )}`}
-                      />
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-wider shrink-0">
-                      Expenses
-                    </span>
-                    <span className="text-sm font-bold text-[var(--text-main)] text-right truncate flex items-center justify-end">
-                      <RevenueDisplay
-                        amount={`${defaultCurrencySymbol}${formatCurrency(
-                          ev.total_expenses,
-                        )}`}
-                      />
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-wider shrink-0">
-                      {profit >= 0 ? "Profit" : "Loss"}
-                    </span>
-                    <span
-                      className={cn(
-                        "text-sm font-bold flex items-center justify-end gap-1 truncate",
-                        profit >= 0 ? "text-emerald-500" : "text-rose-500",
+                {!moneyHidden && (
+                  <>
+                    <div className="space-y-2 pt-4 border-t border-[var(--border-subtle)]">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-wider shrink-0">
+                          Revenue
+                        </span>
+                        <span className="text-sm font-bold text-[var(--text-main)] text-right truncate flex items-center justify-end">
+                          <RevenueDisplay
+                            amount={`${defaultCurrencySymbol}${formatCurrency(
+                              ev.revenue,
+                            )}`}
+                          />
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-wider shrink-0">
+                          Expenses
+                        </span>
+                        <span className="text-sm font-bold text-[var(--text-main)] text-right truncate flex items-center justify-end">
+                          <RevenueDisplay
+                            amount={`${defaultCurrencySymbol}${formatCurrency(
+                              ev.total_expenses,
+                            )}`}
+                          />
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-wider shrink-0">
+                          {profit >= 0 ? "Profit" : "Loss"}
+                        </span>
+                        <span
+                          className={cn(
+                            "text-sm font-bold flex items-center justify-end gap-1 truncate",
+                            profit >= 0 ? "text-emerald-500" : "text-rose-500",
+                          )}
+                        >
+                          {profit >= 0 ? (
+                            <TrendingUp className="w-3 h-3 shrink-0" />
+                          ) : (
+                            <TrendingDown className="w-3 h-3 shrink-0" />
+                          )}
+                          <RevenueDisplay
+                            amount={`${defaultCurrencySymbol}${formatCurrency(
+                              Math.abs(profit),
+                            )}`}
+                          />
+                        </span>
+                      </div>
+                      {Number(ev.amount_unpaid) > 0 && (
+                        <div className="flex items-center justify-end gap-1 text-[11px] font-bold text-amber-600">
+                          <RevenueDisplay
+                            hideToggle
+                            className="inline-flex"
+                            amount={`${defaultCurrencySymbol}${formatCurrency(
+                              ev.amount_unpaid,
+                            )}`}
+                          />
+                          still unpaid
+                        </div>
                       )}
-                    >
-                      {profit >= 0 ? (
-                        <TrendingUp className="w-3 h-3 shrink-0" />
-                      ) : (
-                        <TrendingDown className="w-3 h-3 shrink-0" />
-                      )}
-                      <RevenueDisplay
-                        amount={`${defaultCurrencySymbol}${formatCurrency(
-                          Math.abs(profit),
-                        )}`}
-                      />
-                    </span>
-                  </div>
-                  {Number(ev.amount_unpaid) > 0 && (
-                    <div className="flex items-center justify-end gap-1 text-[11px] font-bold text-amber-600">
-                      <RevenueDisplay
-                        hideToggle
-                        className="inline-flex"
-                        amount={`${defaultCurrencySymbol}${formatCurrency(
-                          ev.amount_unpaid,
-                        )}`}
-                      />
-                      still unpaid
                     </div>
-                  )}
-                </div>
-
+                  </>
+                )}
                 <div className="flex items-center justify-end mt-4">
                   <span className="flex items-center gap-1 text-xs font-bold text-brand-primary">
                     Open Project <ArrowUpRight className="w-3 h-3" />
@@ -496,27 +501,35 @@ export function Events() {
                   <th className="py-3.5 px-5 text-[11px] font-bold uppercase tracking-wider whitespace-nowrap">
                     Tasks
                   </th>
-                  <th className="py-3.5 px-5 text-[11px] font-bold uppercase tracking-wider whitespace-nowrap text-right">
-                    Revenue
-                  </th>
-                  <th className="py-3.5 px-5 text-[11px] font-bold uppercase tracking-wider whitespace-nowrap text-right">
-                    Expenses
-                  </th>
-                  <th className="py-3.5 px-5 text-[11px] font-bold uppercase tracking-wider whitespace-nowrap text-right">
-                    Profit / Loss
-                  </th>
+                  {!moneyHidden && (
+                    <>
+                      <th className="py-3.5 px-5 text-[11px] font-bold uppercase tracking-wider whitespace-nowrap text-right">
+                        Revenue
+                      </th>
+                      <th className="py-3.5 px-5 text-[11px] font-bold uppercase tracking-wider whitespace-nowrap text-right">
+                        Expenses
+                      </th>
+                      <th className="py-3.5 px-5 text-[11px] font-bold uppercase tracking-wider whitespace-nowrap text-right">
+                        Profit / Loss
+                      </th>
+                    </>
+                  )}
                   <th className="py-3.5 px-3 text-right">
-                    <button
-                      onClick={toggleRevenueVisibility}
-                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-surface)] transition-colors"
-                      title={isRevenueHidden ? "Show amounts" : "Hide amounts"}
-                    >
-                      {isRevenueHidden ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </button>
+                    {!moneyHidden && (
+                      <button
+                        onClick={toggleRevenueVisibility}
+                        className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-surface)] transition-colors"
+                        title={
+                          isRevenueHidden ? "Show amounts" : "Hide amounts"
+                        }
+                      >
+                        {isRevenueHidden ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    )}
                   </th>
                 </tr>
               </thead>
@@ -574,55 +587,61 @@ export function Events() {
                       <td className="py-4 px-5">
                         <TaskChip progress={ev.tasks} />
                       </td>
-                      <td className="py-4 px-5 font-bold text-[var(--text-main)] whitespace-nowrap tabular-nums">
-                        <RevenueDisplay
-                          hideToggle
-                          className="justify-end"
-                          amount={`${defaultCurrencySymbol}${formatCurrency(
-                            ev.revenue,
-                          )}`}
-                        />
-                      </td>
-                      <td className="py-4 px-5 font-bold text-[var(--text-main)] whitespace-nowrap tabular-nums">
-                        <RevenueDisplay
-                          hideToggle
-                          className="justify-end"
-                          amount={`${defaultCurrencySymbol}${formatCurrency(
-                            ev.total_expenses,
-                          )}`}
-                        />
-                      </td>
-                      <td className="py-4 px-5 font-bold whitespace-nowrap tabular-nums">
-                        <div
-                          className={cn(
-                            "flex items-center justify-end gap-1.5",
-                            profit >= 0 ? "text-emerald-500" : "text-rose-500",
-                          )}
-                        >
-                          {profit >= 0 ? (
-                            <TrendingUp className="w-3.5 h-3.5 shrink-0" />
-                          ) : (
-                            <TrendingDown className="w-3.5 h-3.5 shrink-0" />
-                          )}
-                          <RevenueDisplay
-                            hideToggle
-                            amount={`${defaultCurrencySymbol}${formatCurrency(
-                              Math.abs(profit),
-                            )}`}
-                          />
-                        </div>
-                        {Number(ev.amount_unpaid) > 0 && (
-                          <div className="mt-0.5 flex justify-end gap-1 text-[11px] font-bold text-amber-600">
+                      {!moneyHidden && (
+                        <>
+                          <td className="py-4 px-5 font-bold text-[var(--text-main)] whitespace-nowrap tabular-nums">
                             <RevenueDisplay
                               hideToggle
+                              className="justify-end"
                               amount={`${defaultCurrencySymbol}${formatCurrency(
-                                ev.amount_unpaid,
+                                ev.revenue,
                               )}`}
                             />
-                            unpaid
-                          </div>
-                        )}
-                      </td>
+                          </td>
+                          <td className="py-4 px-5 font-bold text-[var(--text-main)] whitespace-nowrap tabular-nums">
+                            <RevenueDisplay
+                              hideToggle
+                              className="justify-end"
+                              amount={`${defaultCurrencySymbol}${formatCurrency(
+                                ev.total_expenses,
+                              )}`}
+                            />
+                          </td>
+                          <td className="py-4 px-5 font-bold whitespace-nowrap tabular-nums">
+                            <div
+                              className={cn(
+                                "flex items-center justify-end gap-1.5",
+                                profit >= 0
+                                  ? "text-emerald-500"
+                                  : "text-rose-500",
+                              )}
+                            >
+                              {profit >= 0 ? (
+                                <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+                              ) : (
+                                <TrendingDown className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <RevenueDisplay
+                                hideToggle
+                                amount={`${defaultCurrencySymbol}${formatCurrency(
+                                  Math.abs(profit),
+                                )}`}
+                              />
+                            </div>
+                            {Number(ev.amount_unpaid) > 0 && (
+                              <div className="mt-0.5 flex justify-end gap-1 text-[11px] font-bold text-amber-600">
+                                <RevenueDisplay
+                                  hideToggle
+                                  amount={`${defaultCurrencySymbol}${formatCurrency(
+                                    ev.amount_unpaid,
+                                  )}`}
+                                />
+                                unpaid
+                              </div>
+                            )}
+                          </td>
+                        </>
+                      )}
                       <td className="py-4 px-3 text-right">
                         <ActionMenu
                           label="Project actions"
@@ -704,55 +723,60 @@ export function Events() {
                     <TaskChip progress={ev.tasks} />
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 pl-11 pt-2 border-t border-[var(--border-subtle)]">
-                    <div className="min-w-0">
-                      <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-wider">
-                        Revenue
-                      </p>
-                      <p className="text-sm font-bold text-[var(--text-main)] truncate">
-                        <RevenueDisplay
-                          amount={`${defaultCurrencySymbol}${formatCurrency(
-                            ev.revenue,
-                          )}`}
-                        />
-                      </p>
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-wider">
-                        Expenses
-                      </p>
-                      <p className="text-sm font-bold text-[var(--text-main)] truncate">
-                        <RevenueDisplay
-                          amount={`${defaultCurrencySymbol}${formatCurrency(
-                            ev.total_expenses,
-                          )}`}
-                        />
-                      </p>
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-wider">
-                        {profit >= 0 ? "Profit" : "Loss"}
-                      </p>
-                      <p
-                        className={cn(
-                          "text-sm font-bold flex items-center gap-1 truncate",
-                          profit >= 0 ? "text-emerald-500" : "text-rose-500",
-                        )}
-                      >
-                        {profit >= 0 ? (
-                          <TrendingUp className="w-3 h-3 shrink-0" />
-                        ) : (
-                          <TrendingDown className="w-3 h-3 shrink-0" />
-                        )}
-                        <RevenueDisplay
-                          amount={`${defaultCurrencySymbol}${formatCurrency(
-                            Math.abs(profit),
-                          )}`}
-                        />
-                      </p>
-                    </div>
-                  </div>
-
+                  {!moneyHidden && (
+                    <>
+                      <div className="grid grid-cols-3 gap-2 pl-11 pt-2 border-t border-[var(--border-subtle)]">
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-wider">
+                            Revenue
+                          </p>
+                          <p className="text-sm font-bold text-[var(--text-main)] truncate">
+                            <RevenueDisplay
+                              amount={`${defaultCurrencySymbol}${formatCurrency(
+                                ev.revenue,
+                              )}`}
+                            />
+                          </p>
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-wider">
+                            Expenses
+                          </p>
+                          <p className="text-sm font-bold text-[var(--text-main)] truncate">
+                            <RevenueDisplay
+                              amount={`${defaultCurrencySymbol}${formatCurrency(
+                                ev.total_expenses,
+                              )}`}
+                            />
+                          </p>
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-wider">
+                            {profit >= 0 ? "Profit" : "Loss"}
+                          </p>
+                          <p
+                            className={cn(
+                              "text-sm font-bold flex items-center gap-1 truncate",
+                              profit >= 0
+                                ? "text-emerald-500"
+                                : "text-rose-500",
+                            )}
+                          >
+                            {profit >= 0 ? (
+                              <TrendingUp className="w-3 h-3 shrink-0" />
+                            ) : (
+                              <TrendingDown className="w-3 h-3 shrink-0" />
+                            )}
+                            <RevenueDisplay
+                              amount={`${defaultCurrencySymbol}${formatCurrency(
+                                Math.abs(profit),
+                              )}`}
+                            />
+                          </p>
+                        </div>
+                      </div>
+                    </>
+                  )}
                   <div className="flex justify-end pl-11 pt-1">
                     <button
                       onClick={(e) => {

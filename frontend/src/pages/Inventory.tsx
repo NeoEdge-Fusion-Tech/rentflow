@@ -3408,7 +3408,7 @@ export function Inventory() {
                 layout is never confined by an ancestor's position/overflow/flex
                 (the modal box, its backdrop, or the app shell around it) */}
               {createPortal(
-                <div className="hidden qr-print-only print:grid print:grid-cols-4 print:gap-2 print:p-1 print:bg-white print:text-black print:items-start print:content-start">
+                <div className="light-surface hidden qr-print-only print:grid print:grid-cols-4 print:gap-2 print:p-1 print:bg-white print:text-black print:items-start print:content-start">
                   {selectedUnitsForQR.map((item, i) => (
                     <div
                       key={i}
@@ -3503,7 +3503,7 @@ export function Inventory() {
           {/* Print-only content, portaled straight to document.body so it isn't
               confined by the modal box / backdrop / app shell ancestors */}
           {createPortal(
-            <div className="hidden qr-print-only print:flex print:flex-col print:items-center print:justify-center print:text-center print:bg-white print:text-black">
+            <div className="light-surface hidden qr-print-only print:flex print:flex-col print:items-center print:justify-center print:text-center print:bg-white print:text-black">
               {codeType === "QR" ? (
                 <QRCodeSVG
                   value={singleQRView.identifier}

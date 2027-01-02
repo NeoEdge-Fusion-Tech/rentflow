@@ -32,7 +32,7 @@ export function ClientPortalLogin() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 flex flex-col justify-center py-12 px-4 font-sans">
+    <div className="light-surface min-h-screen bg-gray-50 flex flex-col justify-center py-12 px-4 font-sans">
       <div className="mx-auto w-full max-w-md bg-white py-8 px-6 shadow-sm rounded-2xl border border-gray-100">
         <div className="flex justify-center">
           <div className="w-12 h-12 rounded-full bg-gray-900 flex items-center justify-center">

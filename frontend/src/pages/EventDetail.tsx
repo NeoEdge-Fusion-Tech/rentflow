@@ -30,6 +30,7 @@ import {
 import { cn } from "@/src/utils";
 import { useNotification } from "../context/NotificationContext";
 import {
+  AuthService,
   EventService,
   ExpenseService,
   VendorService,
@@ -83,6 +84,7 @@ import {
   ProjectTaskStrip,
   summarizeTasks,
 } from "../components/ProjectTaskProgress";
+import { canSeeProjectExpenses } from "../context/usePermissions";
 
 type ProjectTab = "overview" | "tasks" | "money" | "feedback";
 const PROJECT_TABS: { key: ProjectTab; label: string; icon: any }[] = [
@@ -500,6 +502,13 @@ export function EventDetail() {
   };
 
   const [qrSheetFor, setQrSheetFor] = useState<any | null>(null);
+  // Expenses & P&L: roles with Expenses or Reports (not Operations).
+  const [seesExpenses, setSeesExpenses] = useState(true);
+  useEffect(() => {
+    AuthService.getMe()
+      .then((r) => setSeesExpenses(canSeeProjectExpenses(r.data)))
+      .catch(() => {});
+  }, []);
   const tab = (
     PROJECT_TABS.some((t) => t.key === searchParams.get("tab"))
       ? searchParams.get("tab")
@@ -572,47 +581,49 @@ export function EventDetail() {
         role="tablist"
         className="flex gap-1 p-1 bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-2xl overflow-x-auto"
       >
-        {PROJECT_TABS.map((t) => {
-          const count =
-            t.key === "tasks"
-              ? event.tasks?.open
-              : t.key === "money"
-                ? expenses.length
-                : t.key === "feedback"
-                  ? projectFeedbacks.length
-                  : 0;
-          return (
-            <button
-              key={t.key}
-              role="tab"
-              aria-selected={tab === t.key}
-              onClick={() => setTab(t.key)}
-              className={cn(
-                "flex-1 min-w-fit flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold whitespace-nowrap transition-colors",
-                tab === t.key
-                  ? "bg-brand-primary text-white shadow-sm"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)]",
-              )}
-            >
-              <t.icon className="w-4 h-4" />
-              {t.label}
-              {!!count && (
-                <span
-                  className={cn(
-                    "px-1.5 py-0.5 rounded-md text-[10px]",
-                    tab === t.key
-                      ? "bg-white/20"
-                      : t.key === "tasks" && event.tasks?.late
-                        ? "bg-rose-500/15 text-rose-600"
-                        : "bg-[var(--bg-app)]",
-                  )}
-                >
-                  {count}
-                </span>
-              )}
-            </button>
-          );
-        })}
+        {PROJECT_TABS.filter((t) => t.key !== "money" || seesExpenses).map(
+          (t) => {
+            const count =
+              t.key === "tasks"
+                ? event.tasks?.open
+                : t.key === "money"
+                  ? expenses.length
+                  : t.key === "feedback"
+                    ? projectFeedbacks.length
+                    : 0;
+            return (
+              <button
+                key={t.key}
+                role="tab"
+                aria-selected={tab === t.key}
+                onClick={() => setTab(t.key)}
+                className={cn(
+                  "flex-1 min-w-fit flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold whitespace-nowrap transition-colors",
+                  tab === t.key
+                    ? "bg-brand-primary text-white shadow-sm"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)]",
+                )}
+              >
+                <t.icon className="w-4 h-4" />
+                {t.label}
+                {!!count && (
+                  <span
+                    className={cn(
+                      "px-1.5 py-0.5 rounded-md text-[10px]",
+                      tab === t.key
+                        ? "bg-white/20"
+                        : t.key === "tasks" && event.tasks?.late
+                          ? "bg-rose-500/15 text-rose-600"
+                          : "bg-[var(--bg-app)]",
+                    )}
+                  >
+                    {count}
+                  </span>
+                )}
+              </button>
+            );
+          },
+        )}
       </div>
 
       {tab === "overview" && (
@@ -659,68 +670,70 @@ export function EventDetail() {
             </Link>
           )}
 
-          {/* Summary cards */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div className="bg-[var(--bg-surface)] p-5 rounded-2xl border border-[var(--border-soft)] shadow-sm">
-              <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
-                Revenue
-              </p>
-              <p className="text-xl font-black text-[var(--text-main)]">
-                <RevenueDisplay
-                  amount={`${defaultCurrencySymbol}${formatCurrency(
-                    event.revenue,
-                  )}`}
-                />
-              </p>
-            </div>
-            <div className="bg-[var(--bg-surface)] p-5 rounded-2xl border border-[var(--border-soft)] shadow-sm">
-              <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
-                Total Expenses
-              </p>
-              <p className="text-xl font-black text-[var(--text-main)]">
-                <RevenueDisplay
-                  amount={`${defaultCurrencySymbol}${formatCurrency(
-                    event.total_expenses,
-                  )}`}
-                />
-              </p>
-            </div>
-            <div className="bg-[var(--bg-surface)] p-5 rounded-2xl border border-[var(--border-soft)] shadow-sm">
-              <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
-                {isProfit ? "Profit" : "Loss"}
-              </p>
-              <p
-                className={cn(
-                  "text-xl font-black flex items-center gap-1.5",
-                  isProfit ? "text-emerald-500" : "text-rose-500",
-                )}
-              >
-                {isProfit ? (
-                  <TrendingUp className="w-4 h-4 shrink-0" />
-                ) : (
-                  <TrendingDown className="w-4 h-4 shrink-0" />
-                )}
-                <RevenueDisplay
-                  amount={`${defaultCurrencySymbol}${formatCurrency(
-                    Math.abs(profit),
-                  )}`}
-                />
-              </p>
-              {/* Profit counts what was invoiced, paid or not. */}
-              {Number(event.amount_unpaid) > 0 && (
-                <div className="mt-1 flex items-center gap-1 text-xs font-bold text-amber-600">
+          {/* Summary cards: money, for roles that may see it. */}
+          {!event.money_hidden && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="bg-[var(--bg-surface)] p-5 rounded-2xl border border-[var(--border-soft)] shadow-sm">
+                <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
+                  Revenue
+                </p>
+                <p className="text-xl font-black text-[var(--text-main)]">
                   <RevenueDisplay
-                    hideToggle
-                    className="inline-flex"
                     amount={`${defaultCurrencySymbol}${formatCurrency(
-                      event.amount_unpaid,
+                      event.revenue,
                     )}`}
                   />
-                  still unpaid
-                </div>
-              )}
+                </p>
+              </div>
+              <div className="bg-[var(--bg-surface)] p-5 rounded-2xl border border-[var(--border-soft)] shadow-sm">
+                <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
+                  Total Expenses
+                </p>
+                <p className="text-xl font-black text-[var(--text-main)]">
+                  <RevenueDisplay
+                    amount={`${defaultCurrencySymbol}${formatCurrency(
+                      event.total_expenses,
+                    )}`}
+                  />
+                </p>
+              </div>
+              <div className="bg-[var(--bg-surface)] p-5 rounded-2xl border border-[var(--border-soft)] shadow-sm">
+                <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
+                  {isProfit ? "Profit" : "Loss"}
+                </p>
+                <p
+                  className={cn(
+                    "text-xl font-black flex items-center gap-1.5",
+                    isProfit ? "text-emerald-500" : "text-rose-500",
+                  )}
+                >
+                  {isProfit ? (
+                    <TrendingUp className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <TrendingDown className="w-4 h-4 shrink-0" />
+                  )}
+                  <RevenueDisplay
+                    amount={`${defaultCurrencySymbol}${formatCurrency(
+                      Math.abs(profit),
+                    )}`}
+                  />
+                </p>
+                {/* Profit counts what was invoiced, paid or not. */}
+                {Number(event.amount_unpaid) > 0 && (
+                  <div className="mt-1 flex items-center gap-1 text-xs font-bold text-amber-600">
+                    <RevenueDisplay
+                      hideToggle
+                      className="inline-flex"
+                      amount={`${defaultCurrencySymbol}${formatCurrency(
+                        event.amount_unpaid,
+                      )}`}
+                    />
+                    still unpaid
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Invoices */}
           <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-soft)] p-6 mt-6">
@@ -786,13 +799,15 @@ export function EventDetail() {
                       <h4 className="font-bold text-[var(--text-main)] truncate">
                         {inv.invoice_number}
                       </h4>
-                      <span className="text-sm font-bold text-[var(--text-main)]">
-                        <RevenueDisplay
-                          amount={`${defaultCurrencySymbol}${formatCurrency(
-                            inv.total_amount,
-                          )}`}
-                        />
-                      </span>
+                      {inv.total_amount != null && (
+                        <span className="text-sm font-bold text-[var(--text-main)]">
+                          <RevenueDisplay
+                            amount={`${defaultCurrencySymbol}${formatCurrency(
+                              inv.total_amount,
+                            )}`}
+                          />
+                        </span>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -816,7 +831,7 @@ export function EventDetail() {
         />
       )}
 
-      {tab === "money" && (
+      {tab === "money" && seesExpenses && (
         <>
           {/* Profit & Loss */}
           <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-soft)] p-6">

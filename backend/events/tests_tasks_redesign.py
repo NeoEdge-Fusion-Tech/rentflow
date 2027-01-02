@@ -62,3 +62,54 @@ class TaskProgressTests(PayablesTestCase):
         mine = self.api(self.staff).get(url, {"mine": 1}).data
         self.assertEqual([t["name"] for t in mine], ["Book hall"])
         self.assertEqual(mine[0]["event_name"], "Wedding")
+
+
+class ProjectMoneyHiddenTests(PayablesTestCase):
+    """A role with Projects but not Reports (e.g. Operations given projects)
+    sees the project and its tasks, not its money."""
+
+    def make_ops(self):
+        from users.models import OrganizationMembership, Role, User
+
+        user = User.objects.create(
+            username="ops", email="ops@example.com", organization=self.org
+        )
+        role = Role.objects.create(
+            organization=self.org,
+            name="ops",
+            permissions={"projects": {"read": True, "write": True}},
+        )
+        OrganizationMembership.objects.create(
+            user=user, organization=self.org, role=role, is_active=True
+        )
+        return user
+
+    def test_money_left_out_for_roles_without_reports(self):
+        from decimal import Decimal
+
+        from events.models import ExpenseLineItem
+
+        ExpenseLineItem.objects.create(
+            event=self.event,
+            name="Tent",
+            amount=Decimal("5000"),
+            created_by=self.admin,
+        )
+        ops = self.make_ops()
+        api = self.api(ops)
+        row = api.get(f"/api/events/events/{self.event.pk}/").data
+        self.assertTrue(row["money_hidden"])
+        for key in ("revenue", "total_expenses", "profit", "amount_unpaid"):
+            self.assertNotIn(key, row)
+        self.assertIn("tasks", row)
+        listed = api.get("/api/events/expenses/", {"event": self.event.pk}).data
+        self.assertEqual(listed["count"], 0)
+        # The boss still sees everything.
+        boss = self.api(self.admin).get(f"/api/events/events/{self.event.pk}/").data
+        self.assertNotIn("money_hidden", boss)
+        self.assertEqual(Decimal(str(boss["total_expenses"])), Decimal("5000"))
+        # A clerk with Expenses still sees the project's costs.
+        clerk = self.api(self.staff).get(
+            "/api/events/expenses/", {"event": self.event.pk}
+        )
+        self.assertEqual(clerk.data["count"], 1)
