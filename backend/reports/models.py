@@ -54,7 +54,8 @@ class AnnualReport(models.Model):
 
     @property
     def title(self):
-        return f"{self.year} {self.get_report_type_display()}"
+        label = (self.data or {}).get("period_label") or self.year
+        return f"{label} {self.get_report_type_display()}"
 
 
 class AnnualReportRun(models.Model):

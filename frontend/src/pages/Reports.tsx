@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import {
   Link,
   useNavigate,
@@ -250,6 +257,11 @@ export function Reports() {
               </button>
             ))}
           </div>
+          <PeriodPicker
+            onOpen={(kind, start, end) =>
+              navigate(`/reports/now/${kind}?start=${start}&end=${end}`)
+            }
+          />
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <select
@@ -505,6 +517,210 @@ function Kpi({
   );
 }
 
+// A report for any period: one day, a month, a quarter, a year, or dates
+// of your choosing. Built from today's figures and not saved.
+type PeriodKind = "day" | "month" | "quarter" | "year" | "range";
+
+const iso = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+    d.getDate(),
+  ).padStart(2, "0")}`;
+
+function PeriodPicker({
+  onOpen,
+}: {
+  onOpen: (kind: ReportType, start: string, end: string) => void;
+}) {
+  const today = new Date();
+  const thisYear = today.getFullYear();
+  const [kind, setKind] = useState<PeriodKind>("month");
+  const [day, setDay] = useState(iso(today));
+  const [month, setMonth] = useState(iso(today).slice(0, 7));
+  const [qYear, setQYear] = useState(thisYear);
+  const [quarter, setQuarter] = useState(Math.floor(today.getMonth() / 3) + 1);
+  const [yYear, setYYear] = useState(thisYear);
+  const [from, setFrom] = useState(
+    iso(new Date(thisYear, today.getMonth(), 1)),
+  );
+  const [to, setTo] = useState(iso(today));
+
+  const years = Array.from({ length: thisYear - 2019 }, (_, i) => thisYear - i);
+  let start = "";
+  let end = "";
+  if (kind === "day") start = end = day;
+  if (kind === "month" && month) {
+    const [y, m] = month.split("-").map(Number);
+    start = iso(new Date(y, m - 1, 1));
+    end = iso(new Date(y, m, 0));
+  }
+  if (kind === "quarter") {
+    start = iso(new Date(qYear, (quarter - 1) * 3, 1));
+    end = iso(new Date(qYear, quarter * 3, 0));
+  }
+  if (kind === "year") {
+    start = `${yYear}-01-01`;
+    end = `${yYear}-12-31`;
+  }
+  if (kind === "range") {
+    start = from;
+    end = to;
+  }
+  const problem =
+    !start || !end
+      ? "Choose the dates."
+      : end < start
+        ? "The end date is before the start date."
+        : start > iso(today)
+          ? "That period hasn't started yet."
+          : "";
+
+  const field =
+    "h-9 px-2.5 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-main)] outline-none focus:border-brand-primary";
+  return (
+    <div className="mt-3 rounded-2xl border border-[var(--border-soft)] bg-[var(--bg-surface)] p-3 space-y-2 max-w-2xl">
+      <p className="text-xs font-bold text-[var(--text-main)] flex items-center gap-1.5">
+        <CalendarDays className="w-3.5 h-3.5 text-brand-primary" />
+        Report for a period
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          value={kind}
+          onChange={(e) => setKind(e.target.value as PeriodKind)}
+          className={field}
+          aria-label="Period"
+        >
+          <option value="day">A day</option>
+          <option value="month">A month</option>
+          <option value="quarter">A quarter</option>
+          <option value="year">A year</option>
+          <option value="range">Specific dates</option>
+        </select>
+        {kind === "day" && (
+          <input
+            type="date"
+            value={day}
+            max={iso(today)}
+            onChange={(e) => setDay(e.target.value)}
+            className={field}
+            aria-label="Day"
+          />
+        )}
+        {kind === "month" && (
+          <input
+            type="month"
+            value={month}
+            max={iso(today).slice(0, 7)}
+            onChange={(e) => setMonth(e.target.value)}
+            className={field}
+            aria-label="Month"
+          />
+        )}
+        {kind === "quarter" && (
+          <>
+            <select
+              value={quarter}
+              onChange={(e) => setQuarter(Number(e.target.value))}
+              className={field}
+              aria-label="Quarter"
+            >
+              {[1, 2, 3, 4].map((q) => (
+                <option key={q} value={q}>
+                  Q{q} ({["Jan–Mar", "Apr–Jun", "Jul–Sep", "Oct–Dec"][q - 1]})
+                </option>
+              ))}
+            </select>
+            <select
+              value={qYear}
+              onChange={(e) => setQYear(Number(e.target.value))}
+              className={field}
+              aria-label="Year"
+            >
+              {years.map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+        {kind === "year" && (
+          <select
+            value={yYear}
+            onChange={(e) => setYYear(Number(e.target.value))}
+            className={field}
+            aria-label="Year"
+          >
+            {years.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
+        )}
+        {kind === "range" && (
+          <>
+            <input
+              type="date"
+              value={from}
+              max={iso(today)}
+              onChange={(e) => setFrom(e.target.value)}
+              className={field}
+              aria-label="From"
+            />
+            <span className="text-xs text-[var(--text-muted)]">to</span>
+            <input
+              type="date"
+              value={to}
+              min={from}
+              onChange={(e) => setTo(e.target.value)}
+              className={field}
+              aria-label="To"
+            />
+          </>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {(["financial", "inventory"] as const).map((k) => (
+          <button
+            key={k}
+            type="button"
+            disabled={Boolean(problem)}
+            onClick={() => onOpen(k, start, end)}
+            className="flex items-center gap-1.5 px-3 h-9 rounded-xl bg-brand-primary text-white text-xs font-bold disabled:opacity-50"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            {k === "financial" ? "Financial" : "Inventory"} report
+          </button>
+        ))}
+        {problem && (
+          <span className="text-xs text-rose-600 dark:text-rose-400">
+            {problem}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// What a report covers, in words: a year, or any other period (a day, a
+// month, a quarter or chosen dates).
+function periodWords(d: any) {
+  const isYear = (d.period_kind || "year") === "year";
+  const daily = d.breakdown === "day";
+  return {
+    isYear,
+    span: isYear ? "this year" : "in this period",
+    the: isYear ? "the year" : "the period",
+    cur: d.period_label || String(d.year),
+    prev: d.previous_label || String(d.year - 1),
+    unit: daily ? "Day" : "Month",
+    units: daily ? "Daily" : "Monthly",
+  };
+}
+
+// The period a report's changes are measured against ("last year").
+const VsContext = createContext("last year");
+
 function ChangeTag({
   value,
   invert,
@@ -512,11 +728,10 @@ function ChangeTag({
   value: number | null;
   invert?: boolean;
 }) {
+  const vs = useContext(VsContext);
   if (value == null)
     return (
-      <p className="text-xs text-[var(--text-muted)] mt-1">
-        No prior-year data
-      </p>
+      <p className="text-xs text-[var(--text-muted)] mt-1">No data for {vs}</p>
     );
   const up = value >= 0;
   const good = invert ? !up : up;
@@ -532,9 +747,7 @@ function ChangeTag({
     >
       <Icon className="w-3.5 h-3.5" />
       {Math.abs(value)}%
-      <span className="font-normal text-[var(--text-muted)] ml-1">
-        vs last year
-      </span>
+      <span className="font-normal text-[var(--text-muted)] ml-1">vs {vs}</span>
     </p>
   );
 }
@@ -548,7 +761,7 @@ type Col<T> = {
 function DataTable<T>({
   cols,
   rows,
-  empty = "Nothing recorded this year.",
+  empty = "Nothing recorded.",
   footer,
 }: {
   cols: Col<T>[];
@@ -660,8 +873,14 @@ const tooltipStyle = {
 export function ReportDetail() {
   const { id, kind } = useParams();
   const [search] = useSearchParams();
-  // /reports/now/:kind?year= is built from today's data and not saved.
+  // /reports/now/:kind?year= (or ?start=&end= for any period) is built
+  // from today's data and not saved.
+  const nowStart = search.get("start") || "";
+  const nowEnd = search.get("end") || nowStart;
   const nowYear = Number(search.get("year")) || new Date().getFullYear();
+  const nowParams = nowStart
+    ? { start: nowStart, end: nowEnd }
+    : { year: nowYear };
   const isNow = kind === "financial" || kind === "inventory";
   const navigate = useNavigate();
   const [report, setReport] = useState<(ReportSummary & { data: any }) | null>(
@@ -681,7 +900,7 @@ export function ReportDetail() {
     setError(null);
     const load = isNow
       ? ReportService.nowData({
-          year: nowYear,
+          ...nowParams,
           report_type: kind as "financial" | "inventory",
         })
       : ReportService.get(id as string);
@@ -701,12 +920,13 @@ export function ReportDetail() {
                 : "Couldn't load this report."),
         ),
       );
-  }, [id, isNow, kind, nowYear]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, isNow, kind, nowYear, nowStart, nowEnd]);
 
   const fetchPdf = () =>
     isNow
       ? ReportService.now({
-          year: nowYear,
+          ...nowParams,
           report_type: kind as "financial" | "inventory",
         })
       : ReportService.pdf((report as ReportSummary).id);
@@ -737,9 +957,7 @@ export function ReportDetail() {
       );
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${report.organization_name}-${report.year}-${
-        report.report_type
-      }-report${isNow ? "-so-far" : ""}.pdf`;
+      a.download = fileName;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -774,6 +992,25 @@ export function ReportDetail() {
 
   const meta = TYPE_META[report.report_type];
   const soFar = Boolean((report as any).so_far);
+  const words = periodWords(report.data);
+  const slug = (t: string) =>
+    t.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const fileName = `${slug(report.organization_name)}-${slug(words.cur)}-${
+    report.report_type
+  }-report${soFar ? "-so-far" : ""}.pdf`;
+  const p = report.data.period;
+  const fmtDay = (iso: string) =>
+    new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
+  const range =
+    report.data.period_label && p
+      ? p.start === p.end
+        ? fmtDay(p.start)
+        : `${fmtDay(p.start)} – ${soFar ? "today" : fmtDay(p.end)}`
+      : `1 Jan – ${soFar ? "today" : "31 Dec"} ${report.year}`;
 
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
@@ -798,8 +1035,7 @@ export function ReportDetail() {
               {report.title}
             </h1>
             <p className="text-sm text-[var(--text-muted)]">
-              {report.organization_name} · 1 Jan – {soFar ? "today" : "31 Dec"}{" "}
-              {report.year} ·{" "}
+              {report.organization_name} · {range} ·{" "}
               {isNow ? "Made now from today's figures, not saved" : "Generated"}{" "}
               {!isNow && fmtDate(report.generated_at)}
             </p>
@@ -829,19 +1065,19 @@ export function ReportDetail() {
         </div>
       </div>
 
-      {report.report_type === "financial" ? (
-        <FinancialView report={report} />
-      ) : (
-        <InventoryView report={report} />
-      )}
+      <VsContext.Provider value={words.prev}>
+        {report.report_type === "financial" ? (
+          <FinancialView report={report} />
+        ) : (
+          <InventoryView report={report} />
+        )}
+      </VsContext.Provider>
 
       {pdf.open && (
         <PdfViewerModal
           title={report.title}
           blob={pdf.blob}
-          filename={`${report.organization_name}-${report.year}-${
-            report.report_type
-          }-report${isNow ? "-so-far" : ""}.pdf`}
+          filename={fileName}
           onClose={() => setPdf({ open: false, blob: null })}
         />
       )}
@@ -853,7 +1089,7 @@ function FinancialView({ report }: { report: ReportSummary & { data: any } }) {
   const d = report.data;
   const s = d.summary;
   const f = useFormat(report.currency_symbol || "");
-  const prevYear = d.year - 1;
+  const w = periodWords(d);
   const maxCat = Math.max(1, ...d.expense_categories.map((c: any) => c.amount));
 
   return (
@@ -890,7 +1126,7 @@ function FinancialView({ report }: { report: ReportSummary & { data: any } }) {
         <Kpi
           label="Clients still owe"
           value={f.money(s.outstanding)}
-          note={`${f.num(s.outstanding_count)} unpaid invoices from ${d.year}`}
+          note={`${f.num(s.outstanding_count)} unpaid invoices from ${w.cur}`}
         />
         {d.payables && (
           <Kpi
@@ -903,7 +1139,10 @@ function FinancialView({ report }: { report: ReportSummary & { data: any } }) {
 
       <OtherCurrencies rows={d.other_currencies} hidden={f.hidden} />
 
-      <Section title="Monthly revenue, expenses and profit" icon={CalendarDays}>
+      <Section
+        title={`${w.units} revenue, expenses and profit`}
+        icon={CalendarDays}
+      >
         {!f.hidden && (
           <ChartBox>
             <ComposedChart data={d.monthly}>
@@ -945,7 +1184,7 @@ function FinancialView({ report }: { report: ReportSummary & { data: any } }) {
         <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-[var(--text-muted)] mt-3">
           {d.highlights.best_revenue_month && (
             <span>
-              Best revenue month:{" "}
+              Best revenue {w.unit.toLowerCase()}:{" "}
               <b className="text-[var(--text-main)]">
                 {d.highlights.best_revenue_month.label}
               </b>{" "}
@@ -963,7 +1202,7 @@ function FinancialView({ report }: { report: ReportSummary & { data: any } }) {
           )}
           {d.highlights.loss_months?.length > 0 && (
             <span>
-              Loss months:{" "}
+              Loss {w.unit.toLowerCase()}s:{" "}
               <b className="text-rose-600 dark:text-rose-400">
                 {d.highlights.loss_months.join(", ")}
               </b>
@@ -973,11 +1212,11 @@ function FinancialView({ report }: { report: ReportSummary & { data: any } }) {
       </Section>
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        <Section title="Monthly breakdown">
+        <Section title={`${w.units} breakdown`}>
           <DataTable
             rows={d.monthly}
             cols={[
-              { label: "Month", render: (m: any) => m.label },
+              { label: w.unit, render: (m: any) => m.label },
               {
                 label: "Revenue",
                 numeric: true,
@@ -1017,30 +1256,38 @@ function FinancialView({ report }: { report: ReportSummary & { data: any } }) {
           />
         </Section>
         <div className="space-y-6">
-          <Section title="Quarterly summary">
-            <DataTable
-              rows={d.quarterly}
-              cols={[
-                { label: "Quarter", render: (q: any) => q.quarter },
-                {
-                  label: "Revenue",
-                  numeric: true,
-                  render: (q: any) => f.money(q.revenue),
-                },
-                {
-                  label: "Expenses",
-                  numeric: true,
-                  render: (q: any) => f.money(q.expenses),
-                },
-                {
-                  label: "Profit",
-                  numeric: true,
-                  render: (q: any) => f.money(q.profit),
-                },
-              ]}
-            />
-          </Section>
-          <Section title={`Year on year (${prevYear} vs ${d.year})`}>
+          {d.quarterly?.length > 0 && (
+            <Section title="Quarterly summary">
+              <DataTable
+                rows={d.quarterly}
+                cols={[
+                  { label: "Quarter", render: (q: any) => q.quarter },
+                  {
+                    label: "Revenue",
+                    numeric: true,
+                    render: (q: any) => f.money(q.revenue),
+                  },
+                  {
+                    label: "Expenses",
+                    numeric: true,
+                    render: (q: any) => f.money(q.expenses),
+                  },
+                  {
+                    label: "Profit",
+                    numeric: true,
+                    render: (q: any) => f.money(q.profit),
+                  },
+                ]}
+              />
+            </Section>
+          )}
+          <Section
+            title={
+              w.isYear
+                ? `Year on year (${w.prev} vs ${w.cur})`
+                : `Compared with ${w.prev}`
+            }
+          >
             <DataTable
               rows={[
                 ["Revenue", "revenue", true],
@@ -1052,13 +1299,13 @@ function FinancialView({ report }: { report: ReportSummary & { data: any } }) {
               cols={[
                 { label: "Metric", render: (r: any) => r[0] },
                 {
-                  label: String(prevYear),
+                  label: w.prev,
                   numeric: true,
                   render: (r: any) =>
                     r[2] ? f.money(d.previous[r[1]]) : f.num(d.previous[r[1]]),
                 },
                 {
-                  label: String(d.year),
+                  label: w.cur,
                   numeric: true,
                   render: (r: any) =>
                     r[2] ? f.money(s[r[1]]) : f.num(s[r[1]]),
@@ -1105,7 +1352,7 @@ function FinancialView({ report }: { report: ReportSummary & { data: any } }) {
             </div>
           ) : (
             <p className="text-sm text-[var(--text-muted)] text-center py-6">
-              No expenses recorded this year.
+              No expenses recorded {w.span}.
             </p>
           )}
           <div className="mt-6">
@@ -1255,7 +1502,7 @@ function FinancialView({ report }: { report: ReportSummary & { data: any } }) {
           </div>
           <p className="text-xs text-[var(--text-muted)] mt-4">
             {f.num(s.bookings)} bookings · {f.num(s.projects)} projects ·{" "}
-            {f.num(s.new_clients)} new clients this year
+            {f.num(s.new_clients)} new clients {w.span}
           </p>
         </Section>
       </div>
@@ -1263,8 +1510,8 @@ function FinancialView({ report }: { report: ReportSummary & { data: any } }) {
         <Section title="What the business owes" icon={Wallet}>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {[
-              [`New debts in ${d.year}`, f.money(d.payables.new_debts)],
-              [`Paid back in ${d.year}`, f.money(d.payables.repaid)],
+              [`New debts in ${w.cur}`, f.money(d.payables.new_debts)],
+              [`Paid back in ${w.cur}`, f.money(d.payables.repaid)],
               ["Still owed", f.money(d.payables.owed_now)],
             ].map(([k, v]) => (
               <div key={k} className="rounded-xl bg-[var(--bg-app)] p-3">
@@ -1302,11 +1549,11 @@ function FinancialView({ report }: { report: ReportSummary & { data: any } }) {
       )}
 
       <p className="text-xs text-[var(--text-muted)]">
-        Revenue is the total of invoices issued in the year (issued, partially
-        paid or paid). Cash collected is completed payments received in the
-        year. "Clients still owe" is what was still unpaid on this year's
-        invoices when the report was made. "You owe others" is the opposite
-        direction: what the business owes people and suppliers (Payables).
+        Revenue is the total of invoices issued in {w.the} (issued, partially
+        paid or paid). Cash collected is completed payments received in {w.the}.
+        "Clients still owe" is what was still unpaid on {w.the}'s invoices when
+        the report was made. "You owe others" is the opposite direction: what
+        the business owes people and suppliers (Payables).
       </p>
     </>
   );
@@ -1316,6 +1563,7 @@ function InventoryView({ report }: { report: ReportSummary & { data: any } }) {
   const d = report.data;
   const s = d.summary;
   const c = d.condition;
+  const w = periodWords(d);
   const f = useFormat(report.currency_symbol || "");
 
   return (
@@ -1353,7 +1601,7 @@ function InventoryView({ report }: { report: ReportSummary & { data: any } }) {
           note={`${f.num(s.quantity_good)} in good condition`}
         />
         <Kpi
-          label="Added this year"
+          label={`Added ${w.span}`}
           value={f.num(s.added_quantity)}
           note={`${f.money(s.added_value)} at cost`}
         />
@@ -1365,10 +1613,10 @@ function InventoryView({ report }: { report: ReportSummary & { data: any } }) {
       </div>
       <p className="text-xs text-[var(--text-muted)] -mt-2">
         Stock figures are as at the date the report was generated; activity
-        figures cover {d.year}.
+        figures cover {w.cur}.
       </p>
 
-      <Section title="Monthly rental activity" icon={CalendarDays}>
+      <Section title={`${w.units} rental activity`} icon={CalendarDays}>
         <ChartBox>
           <ComposedChart data={d.monthly}>
             <CartesianGrid vertical={false} stroke="var(--border-soft)" />
@@ -1478,7 +1726,7 @@ function InventoryView({ report }: { report: ReportSummary & { data: any } }) {
       </Section>
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        <Section title="Idle stock (never booked this year)">
+        <Section title={`Idle stock (never booked ${w.span})`}>
           <DataTable
             rows={d.idle_products}
             empty="Every active product was booked at least once."
@@ -1497,10 +1745,10 @@ function InventoryView({ report }: { report: ReportSummary & { data: any } }) {
             ]}
           />
         </Section>
-        <Section title="Stock added this year">
+        <Section title={`Stock added ${w.span}`}>
           <DataTable
             rows={d.additions}
-            empty="No new stock was added this year."
+            empty={`No new stock was added ${w.span}.`}
             cols={[
               { label: "Product", render: (p: any) => p.name },
               {
@@ -1549,7 +1797,7 @@ function InventoryView({ report }: { report: ReportSummary & { data: any } }) {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <DataTable
             rows={c.damaged_returns}
-            empty="No damaged returns recorded this year."
+            empty={`No damaged returns recorded ${w.span}.`}
             cols={[
               { label: "Damaged on return", render: (x: any) => x.name },
               {

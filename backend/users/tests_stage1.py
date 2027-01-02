@@ -162,11 +162,17 @@ class SafeDeleteTests(KitTestCase):
         self.assertEqual(res.status_code, 204)
         self.assertFalse(Booking.objects.filter(pk=booking.pk).exists())
 
-    def test_confirmed_or_paid_booking_is_kept(self):
+    def test_paid_booking_is_kept_but_unpaid_confirmed_can_go(self):
+        # Not picked up and not paid: it may be deleted (the app warns first).
         confirmed = self._booking("confirmed")
+        check = self.api.get(
+            f"/api/inventory/bookings/{confirmed.pk}/delete-check/"
+        ).json()
+        self.assertTrue(check["allowed"])
+        self.assertTrue(any("Cancel keeps a record" in w for w in check["warnings"]))
+        self.assertTrue(any("will be deleted too" in w for w in check["warnings"]))
         res = self.api.delete(f"/api/inventory/bookings/{confirmed.pk}/")
-        self.assertEqual(res.status_code, 400)
-        self.assertIn("Cancel it instead", res.json()["error"])
+        self.assertEqual(res.status_code, 204)
         paid = self._booking("cancelled", paid=True)
         self.assertEqual(
             self.api.delete(f"/api/inventory/bookings/{paid.pk}/").status_code, 400

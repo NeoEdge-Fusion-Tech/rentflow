@@ -2,7 +2,7 @@
 
 import html
 import io
-from datetime import datetime
+from datetime import date, datetime
 
 from reportlab.graphics.charts.barcharts import VerticalBarChart
 from reportlab.graphics.shapes import Drawing, Rect, String
@@ -156,7 +156,7 @@ def _table(
     widths,
     brand_tint,
     numeric_from=1,
-    empty="Nothing recorded this year.",
+    empty="Nothing recorded.",
 ):
     if not rows:
         return _p(empty, st["small"])
@@ -239,20 +239,45 @@ def _compact(v):
     return f"{v:.0f}"
 
 
+def _is_year(data):
+    return data.get("period_kind", "year") == "year"
+
+
+def _span(data):
+    """ "this year" on a yearly report, "in this period" on any other."""
+    return "this year" if _is_year(data) else "in this period"
+
+
+def _range_text(report, generated):
+    data = report.data
+    so_far = getattr(report, "so_far", False)
+    if not data.get("period_label"):  # saved before custom periods
+        return "1 Jan – " + (
+            f"{generated:%d %b} {report.year} (so far)"
+            if so_far
+            else f"31 Dec {report.year}"
+        )
+    start = date.fromisoformat(data["period"]["start"])
+    end = date.fromisoformat(data["period"]["end"])
+    if so_far:
+        end = min(end, generated.date())
+    text = f"{start:%d %b %Y}" if start == end else f"{start:%d %b %Y} – {end:%d %b %Y}"
+    return text + (" (so far)" if so_far else "")
+
+
 def _header(report, st, brand):
     org = report.organization
     data = report.data
     logo = _load_logo_flowable(org, size=0.7 * inch)
     generated = report.generated_at or datetime.now()
     text = [
-        _p(f"{report.year} {report.get_report_type_display()}", st["title"]),
         _p(
-            f"{org.name}  ·  1 Jan – "
-            + (
-                f"{generated:%d %b} {report.year} (so far)"
-                if getattr(report, "so_far", False)
-                else f"31 Dec {report.year}"
-            )
+            f"{data.get('period_label') or report.year} "
+            f"{report.get_report_type_display()}",
+            st["title"],
+        ),
+        _p(
+            f"{org.name}  ·  {_range_text(report, generated)}"
             + f"  ·  Generated {generated:%d %b %Y}",
             st["sub"],
         ),
@@ -279,9 +304,13 @@ def _header(report, st, brand):
 def _financial_story(data, st, f, tint):
     s, ch, prev = data["summary"], data["changes"], data["previous"]
     story = [Paragraph("Summary", st["h2"])]
+    yr, unit = _span(data), "Day" if data.get("breakdown") == "day" else "Month"
+    the = "the year" if _is_year(data) else "the period"
+    prev_label = data.get("previous_label") or str(data["year"] - 1)
+    cur_label = data.get("period_label") or str(data["year"])
 
     def vs(key):
-        return f"{f.change(ch.get(key))} vs {data['year'] - 1}"
+        return f"{f.change(ch.get(key))} vs {prev_label}"
 
     story.append(
         _kpi_grid(
@@ -361,18 +390,23 @@ def _financial_story(data, st, f, tint):
     notes = []
     if h.get("best_revenue_month"):
         notes.append(
-            f"Best revenue month: <b>{h['best_revenue_month']['label']}</b> ({f.money(h['best_revenue_month']['revenue'])})."
+            f"Best revenue {unit.lower()}: <b>{h['best_revenue_month']['label']}</b> ({f.money(h['best_revenue_month']['revenue'])})."
         )
     if h.get("best_profit_month"):
         notes.append(
-            f"Most profitable month: <b>{h['best_profit_month']['label']}</b> ({f.money(h['best_profit_month']['profit'])})."
+            f"Most profitable {unit.lower()}: <b>{h['best_profit_month']['label']}</b> ({f.money(h['best_profit_month']['profit'])})."
         )
     if h.get("loss_months"):
-        notes.append(f"Months with a loss: {', '.join(h['loss_months'])}.")
+        notes.append(f"{unit}s with a loss: {', '.join(h['loss_months'])}.")
     if notes:
         story += [Spacer(1, 6), Paragraph(" ".join(notes), st["body"])]
 
-    story.append(Paragraph("Monthly revenue and expenses", st["h2"]))
+    story.append(
+        Paragraph(
+            f"{'Daily' if unit == 'Day' else 'Monthly'} revenue and expenses",
+            st["h2"],
+        )
+    )
     m = data["monthly"]
     story.append(
         _bar_chart(
@@ -402,7 +436,7 @@ def _financial_story(data, st, f, tint):
     )
     story.append(
         _table(
-            ["Month", "Revenue", "Collected", "Expenses", "Profit"],
+            [unit, "Revenue", "Collected", "Expenses", "Profit"],
             rows,
             st,
             [1.2, 2, 2, 2, 2],
@@ -410,32 +444,40 @@ def _financial_story(data, st, f, tint):
         )
     )
 
-    story.append(Paragraph("Quarterly summary", st["h2"]))
-    story.append(
-        _table(
-            ["Quarter", "Revenue", "Collected", "Expenses", "Profit"],
-            [
+    if data["quarterly"]:
+        story.append(Paragraph("Quarterly summary", st["h2"]))
+        story.append(
+            _table(
+                ["Quarter", "Revenue", "Collected", "Expenses", "Profit"],
                 [
-                    q["quarter"],
-                    f.money(q["revenue"]),
-                    f.money(q["collected"]),
-                    f.money(q["expenses"]),
-                    f.money(q["profit"]),
-                ]
-                for q in data["quarterly"]
-            ],
-            st,
-            [1.2, 2, 2, 2, 2],
-            tint,
+                    [
+                        q["quarter"],
+                        f.money(q["revenue"]),
+                        f.money(q["collected"]),
+                        f.money(q["expenses"]),
+                        f.money(q["profit"]),
+                    ]
+                    for q in data["quarterly"]
+                ],
+                st,
+                [1.2, 2, 2, 2, 2],
+                tint,
+            )
         )
-    )
 
     story.append(
-        Paragraph(f"Year on year ({data['year'] - 1} vs {data['year']})", st["h2"])
+        Paragraph(
+            (
+                f"Year on year ({prev_label} vs {cur_label})"
+                if _is_year(data)
+                else f"Compared with {prev_label}"
+            ),
+            st["h2"],
+        )
     )
     story.append(
         _table(
-            ["Metric", str(data["year"] - 1), str(data["year"]), "Change"],
+            ["Metric", prev_label, cur_label, "Change"],
             [
                 [
                     "Revenue",
@@ -593,8 +635,8 @@ def _financial_story(data, st, f, tint):
         story.append(
             _kpi_grid(
                 [
-                    ("New debts this year", f.money(pay["new_debts"]), None),
-                    ("Repaid this year", f.money(pay["repaid"]), None),
+                    (f"New debts {yr}", f.money(pay["new_debts"]), None),
+                    (f"Repaid {yr}", f.money(pay["repaid"]), None),
                     (
                         "Still owed",
                         f.money(pay["owed_now"]),
@@ -636,9 +678,9 @@ def _financial_story(data, st, f, tint):
     story.append(Spacer(1, 10))
     story.append(
         _p(
-            "Revenue is the total of invoices issued in the year (issued, partially paid or paid). "
-            "Cash collected is completed payments received in the year. Outstanding is what was still "
-            "unpaid on this year's invoices when the report was generated.",
+            f"Revenue is the total of invoices issued in {the} (issued, partially paid or paid). "
+            f"Cash collected is completed payments received in {the}. Outstanding is what was still "
+            f"unpaid on {the}'s invoices when the report was generated.",
             st["small"],
         )
     )
@@ -646,6 +688,8 @@ def _financial_story(data, st, f, tint):
 
 
 def _inventory_story(data, st, f, tint):
+    yr, unit = _span(data), "Day" if data.get("breakdown") == "day" else "Month"
+    the = "the year" if _is_year(data) else "the period"
     s = data["summary"]
     story = [Paragraph("Summary", st["h2"])]
     story.append(
@@ -679,7 +723,7 @@ def _inventory_story(data, st, f, tint):
                     f"{f.pct(s['return_on_cost'])} of inventory cost",
                 ),
                 (
-                    "Added this year",
+                    f"Added {yr}",
                     f.num(s["added_quantity"]),
                     f.money(s["added_value"]),
                 ),
@@ -698,19 +742,24 @@ def _inventory_story(data, st, f, tint):
     story.append(Spacer(1, 4))
     story.append(
         _p(
-            "Stock figures are as at the date the report was generated; activity figures cover the year.",
+            "Stock figures are as at the date the report was generated; "
+            f"activity figures cover {the}.",
             st["small"],
         )
     )
 
-    story.append(Paragraph("Monthly rental activity", st["h2"]))
+    story.append(
+        Paragraph(
+            f"{'Daily' if unit == 'Day' else 'Monthly'} rental activity", st["h2"]
+        )
+    )
     m = data["monthly"]
     story.append(
         _bar_chart([x["label"] for x in m], [[x["items"] for x in m]], ["Items rented"])
     )
     story.append(
         _table(
-            ["Month", "Bookings", "Items rented", "Rental revenue"],
+            [unit, "Bookings", "Items rented", "Rental revenue"],
             [
                 [
                     x["label"],
@@ -781,7 +830,7 @@ def _inventory_story(data, st, f, tint):
             numeric_from=2,
         )
     )
-    story.append(Paragraph("Idle stock (never booked this year)", st["h2"]))
+    story.append(Paragraph(f"Idle stock (never booked {yr})", st["h2"]))
     story.append(
         _table(
             ["Product", "Category", "Stock", "Cost value"],
@@ -796,7 +845,7 @@ def _inventory_story(data, st, f, tint):
             empty="Every active product was booked at least once.",
         )
     )
-    story.append(Paragraph("Stock added this year", st["h2"]))
+    story.append(Paragraph(f"Stock added {yr}", st["h2"]))
     story.append(
         _table(
             ["Product", "Quantity", "Cost value"],
@@ -835,7 +884,7 @@ def _inventory_story(data, st, f, tint):
             st,
             [4, 1],
             tint,
-            empty="No damaged returns recorded this year.",
+            empty=f"No damaged returns recorded {yr}.",
         )
     )
     story.append(Spacer(1, 8))
@@ -849,7 +898,7 @@ def _inventory_story(data, st, f, tint):
             st,
             [4, 1, 1],
             tint,
-            empty="No missing or damaged accessories recorded this year.",
+            empty=f"No missing or damaged accessories recorded {yr}.",
         )
     )
     return story
@@ -893,4 +942,8 @@ def pdf_filename(report):
     safe = "".join(
         ch if ch.isalnum() else "-" for ch in report.organization.name
     ).strip("-")
-    return f"{safe}-{report.year}-{report.report_type}-report.pdf"
+    label = report.data.get("period_label") or str(report.year)
+    label = "".join(ch if ch.isalnum() else "-" for ch in label).strip("-")
+    while "--" in label:
+        label = label.replace("--", "-")
+    return f"{safe}-{label}-{report.report_type}-report.pdf"

@@ -8,7 +8,8 @@ expenses are project + general expenses dated in the year.
 """
 
 from collections import defaultdict
-from datetime import date
+import calendar
+from datetime import date, timedelta
 from decimal import Decimal
 
 from django.db.models import Q
@@ -83,8 +84,114 @@ def year_period(org, year):
     return Period(date(year, 1, 1), date(year, 12, 31), org.tzinfo)
 
 
-def _month_key(d):
-    return d.month - 1
+MONTH_NAMES = list(calendar.month_name)[1:]
+
+
+def custom_period(org, start, end):
+    return Period(start, end, org.tzinfo)
+
+
+def _month_end(y, m):
+    return date(y, m, calendar.monthrange(y, m)[1])
+
+
+def _shape(p):
+    """What the period is: a whole year, quarter, month, one day, or a
+    range of dates."""
+    s, e = p.start, p.end
+    if s == e:
+        return "day"
+    if s.day == 1 and e == _month_end(e.year, e.month):
+        months = (e.year - s.year) * 12 + e.month - s.month + 1
+        if months == 12 and s.month == 1:
+            return "year"
+        if months == 3 and s.month in (1, 4, 7, 10):
+            return "quarter"
+        if months == 1:
+            return "month"
+    return "range"
+
+
+def _day_label(d, year=True):
+    return f"{d.day} {MONTH_LABELS[d.month - 1]}" + (f" {d.year}" if year else "")
+
+
+def period_label(p):
+    """How the period is named on the report: "2026", "Q1 2026",
+    "January 2026", "2 Jan 2027" or "2 Jan – 15 Feb 2027"."""
+    s, e, shape = p.start, p.end, _shape(p)
+    if shape == "year":
+        return str(s.year)
+    if shape == "quarter":
+        return f"Q{(s.month - 1) // 3 + 1} {s.year}"
+    if shape == "month":
+        return f"{MONTH_NAMES[s.month - 1]} {s.year}"
+    if shape == "day":
+        return _day_label(s)
+    return f"{_day_label(s, s.year != e.year)} – {_day_label(e)}"
+
+
+def previous_period(p):
+    """The period it's compared with: the year, quarter or month before,
+    otherwise the same number of days just before."""
+    s, shape = p.start, _shape(p)
+    months = {"year": 12, "quarter": 3, "month": 1}.get(shape)
+    if not months:
+        return p.previous()
+    y, m = s.year, s.month - months
+    while m < 1:
+        m += 12
+        y -= 1
+    ey, em = y, m + months - 1
+    while em > 12:
+        em -= 12
+        ey += 1
+    return Period(date(y, m, 1), _month_end(ey, em), p.tz)
+
+
+def _buckets(p):
+    """The rows a period is broken into: days for up to two months,
+    otherwise months. Returns (unit, rows, key_of)."""
+    if (p.end - p.start).days < 62:
+        rows, d = [], p.start
+        while d <= p.end:
+            rows.append(
+                {"key": d.isoformat(), "label": _day_label(d, False), "start": d}
+            )
+            d += timedelta(days=1)
+        return "day", rows, lambda d: d.isoformat()
+    spans_years = p.start.year != p.end.year
+    rows, y, m = [], p.start.year, p.start.month
+    while (y, m) <= (p.end.year, p.end.month):
+        label = MONTH_LABELS[m - 1] + (f" {y}" if spans_years else "")
+        rows.append({"key": f"{y:04d}-{m:02d}", "label": label, "start": date(y, m, 1)})
+        m += 1
+        if m > 12:
+            m, y = 1, y + 1
+    return "month", rows, lambda d: f"{d.year:04d}-{d.month:02d}"
+
+
+def _quarters(p, unit, rows, keys):
+    """Quarterly totals of the month rows; none when the rows are days."""
+    if unit != "month":
+        return []
+    spans_years = p.start.year != p.end.year
+    out = {}
+    for r in rows:
+        d = r["start"]
+        q = f"Q{(d.month - 1) // 3 + 1}" + (f" {d.year}" if spans_years else "")
+        tot = out.setdefault(q, {"quarter": q, **{k: 0.0 for k in keys}})
+        for k in keys:
+            tot[k] = round(tot[k] + r[k], 2)
+    return list(out.values())
+
+
+def _period_info(p, prev):
+    return {
+        "period_label": period_label(p),
+        "period_kind": _shape(p),
+        "previous_label": period_label(prev),
+    }
 
 
 def _currency(org):
@@ -138,30 +245,31 @@ def _payables_section(org, p):
     }
 
 
-def build_financial_report(org, year):
-    p = year_period(org, year)
+def build_financial_report(org, year=None, period=None):
+    p = period or year_period(org, year)
+    year = p.start.year
+    prev_p = previous_period(p)
     cur = money_totals(org, p)
-    prev = money_totals(org, year_period(org, year - 1))
+    prev = money_totals(org, prev_p)
 
-    # ---- Monthly / quarterly --------------------------------------------
-    months = [defaultdict(lambda: ZERO) for _ in range(12)]
+    # ---- Monthly (or daily) / quarterly ---------------------------------
+    unit, rows, key_of = _buckets(p)
+    months = defaultdict(lambda: defaultdict(lambda: ZERO))
     # The business's own currency only; others are listed apart.
     invoices = list(billed_invoices(org, p).select_related("client"))
     for inv in invoices:
-        months[_month_key(p.local(inv.issue_date))]["revenue"] += (
-            inv.total_amount or ZERO
-        )
+        months[key_of(p.local(inv.issue_date))]["revenue"] += inv.total_amount or ZERO
     # Credit notes take revenue back in the month they're issued.
     from analytics.views import credit_notes
 
     for amount, dt in credit_notes(org, p).values_list("amount", "issue_date"):
-        months[_month_key(p.local(dt))]["revenue"] -= amount or ZERO
+        months[key_of(p.local(dt))]["revenue"] -= amount or ZERO
     for amount, dt in (
         org_payments(org)
         .filter(payment_date__gte=p.start_dt, payment_date__lt=p.end_dt)
         .values_list("amount", "payment_date")
     ):
-        months[_month_key(p.local(dt))]["collected"] += amount or ZERO
+        months[key_of(p.local(dt))]["collected"] += amount or ZERO
 
     project_expenses = [
         e
@@ -178,34 +286,27 @@ def build_financial_report(org, year):
         if p.has(e.date or p.local(e.created_at))
     ]
     for e in project_expenses + general_expenses:
-        months[_month_key(e.date or p.local(e.created_at))]["expenses"] += (
-            e.amount or ZERO
-        )
+        months[key_of(e.date or p.local(e.created_at))]["expenses"] += e.amount or ZERO
 
     monthly = []
-    for i, m in enumerate(months):
+    for row in rows:
+        m = months[row["key"]]
         monthly.append(
             {
-                "month": f"{year:04d}-{i + 1:02d}",
-                "label": MONTH_LABELS[i],
+                "month": row["key"],
+                "label": row["label"],
                 "revenue": _num(m["revenue"]),
                 "collected": _num(m["collected"]),
                 "expenses": _num(m["expenses"]),
                 "profit": _num(m["revenue"] - m["expenses"]),
             }
         )
-    quarterly = []
-    for q in range(4):
-        chunk = monthly[q * 3 : q * 3 + 3]
-        quarterly.append(
-            {
-                "quarter": f"Q{q + 1}",
-                **{
-                    k: round(sum(m[k] for m in chunk), 2)
-                    for k in ("revenue", "collected", "expenses", "profit")
-                },
-            }
-        )
+    quarterly = _quarters(
+        p,
+        unit,
+        [{**m, "start": r["start"]} for m, r in zip(monthly, rows)],
+        ("revenue", "collected", "expenses", "profit"),
+    )
     active = [m for m in monthly if m["revenue"] or m["expenses"]]
     highlights = {
         "best_revenue_month": max(active, key=lambda m: m["revenue"], default=None),
@@ -431,6 +532,8 @@ def build_financial_report(org, year):
 
     return {
         "year": year,
+        **_period_info(p, prev_p),
+        "breakdown": unit,
         "organization": org.name,
         "currency": _currency(org),
         "period": {"start": p.start.isoformat(), "end": p.end.isoformat()},
@@ -466,8 +569,10 @@ def build_financial_report(org, year):
 # ---------------------------------------------------------------------------
 
 
-def build_inventory_report(org, year):
-    p = year_period(org, year)
+def build_inventory_report(org, year=None, period=None):
+    p = period or year_period(org, year)
+    year = p.start.year
+    unit, rows, key_of = _buckets(p)
 
     products = list(Product.objects.filter(organization=org).select_related("category"))
     units = list(
@@ -533,8 +638,7 @@ def build_inventory_report(org, year):
     ]
     booking_ids = {b.booking_id for b in bookings}
     booking_month = {
-        b.booking_id: _month_key(p.local(b.pickup_date or b.booking_date))
-        for b in bookings
+        b.booking_id: key_of(p.local(b.pickup_date or b.booking_date)) for b in bookings
     }
     booking_status = defaultdict(int)
     for b in bookings:
@@ -542,16 +646,17 @@ def build_inventory_report(org, year):
 
     monthly = [
         {
-            "month": f"{year:04d}-{i + 1:02d}",
-            "label": MONTH_LABELS[i],
+            "month": r["key"],
+            "label": r["label"],
             "bookings": 0,
             "items": 0,
             "revenue": 0.0,
         }
-        for i in range(12)
+        for r in rows
     ]
+    month_row = {m["month"]: m for m in monthly}
     for b in bookings:
-        monthly[booking_month[b.booking_id]]["bookings"] += 1
+        month_row[booking_month[b.booking_id]]["bookings"] += 1
 
     rented = defaultdict(lambda: {"bookings": set(), "quantity": 0, "revenue": ZERO})
     items_total, rental_revenue = 0, ZERO
@@ -564,7 +669,7 @@ def build_inventory_report(org, year):
         r["revenue"] += item["total_price"] or ZERO
         items_total += item["quantity_booked"] or 0
         rental_revenue += item["total_price"] or ZERO
-        m = monthly[booking_month[item["booking_id"]]]
+        m = month_row[booking_month[item["booking_id"]]]
         m["items"] += item["quantity_booked"] or 0
         m["revenue"] += _num(item["total_price"])
     for m in monthly:
@@ -665,6 +770,8 @@ def build_inventory_report(org, year):
 
     return {
         "year": year,
+        **_period_info(p, previous_period(p)),
+        "breakdown": unit,
         "organization": org.name,
         "currency": _currency(org),
         "period": {"start": p.start.isoformat(), "end": p.end.isoformat()},

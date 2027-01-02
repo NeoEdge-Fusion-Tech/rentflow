@@ -959,6 +959,9 @@ def handover_status(booking):
             Q(status="returned_incomplete") | Q(quantity_lost__gt=0),
             booking_item__booking=booking,
         ).exists()
+        # A hire called off after pickup ends as cancelled once it's all back.
+        if booking.return_reason == "cancelled":
+            return "cancelled"
         return "returned_incomplete" if incomplete else "returned"
     # Something is still with the client. A short return (188 of 200) stays
     # "picked up": the rest is still out.
@@ -973,6 +976,10 @@ def sync_booking_status(booking):
     if new_status and new_status != booking.status:
         booking.status = new_status
         booking.save(update_fields=["status"])
+        if new_status == "cancelled":
+            from .store_flow import close_unpaid_invoice
+
+            close_unpaid_invoice(booking)
         return new_status
     return None
 

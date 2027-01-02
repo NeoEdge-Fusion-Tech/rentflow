@@ -331,6 +331,57 @@ class ApiTests(AnnualReportTestBase):
         self.api.post("/api/reports/annual/mark_viewed/", {"year": 2025}, format="json")
         self.assertEqual(self.api.get("/api/reports/annual/unseen/").data, [])
 
+    def test_custom_periods(self, *_):
+        self.seed_money()
+        url = "/api/reports/annual/now/"
+
+        def get(**q):
+            return self.api.get(url, {"as": "json", **q})
+
+        # A quarter: months, one quarter row, compared with the quarter before.
+        res = get(start="2026-01-01", end="2026-03-31")
+        self.assertEqual(res.status_code, 200, res.data)
+        d = res.data["data"]
+        self.assertEqual(res.data["title"], "Q1 2026 Financial report")
+        self.assertEqual(d["previous_label"], "Q4 2025")
+        self.assertEqual(d["summary"]["revenue"], 1000.0)
+        self.assertEqual([m["label"] for m in d["monthly"]], ["Jan", "Feb", "Mar"])
+        self.assertEqual(len(d["quarterly"]), 1)
+
+        # A month is broken into days.
+        d = get(start="2026-03-01", end="2026-03-31").data["data"]
+        self.assertEqual(d["period_label"], "March 2026")
+        self.assertEqual(d["breakdown"], "day")
+        self.assertEqual(len(d["monthly"]), 31)
+        self.assertEqual(d["monthly"][9]["revenue"], 1000.0)
+        self.assertEqual(d["quarterly"], [])
+
+        # One day, and a range of dates.
+        d = get(start="2026-03-10").data["data"]
+        self.assertEqual(d["period_label"], "10 Mar 2026")
+        self.assertEqual(d["summary"]["revenue"], 1000.0)
+        d = get(start="2026-03-11", end="2026-11-30").data["data"]
+        self.assertEqual(d["period_label"], "11 Mar – 30 Nov 2026")
+        self.assertEqual(d["summary"]["revenue"], 500.0)
+        self.assertEqual(d["breakdown"], "month")
+
+        # Inventory works the same way, and both come as a PDF.
+        d = get(start="2026-03-01", end="2026-03-31", report_type="inventory")
+        self.assertEqual(d.status_code, 200)
+        res = self.api.get(url, {"start": "2026-03-01", "end": "2026-03-31"})
+        self.assertTrue(res.content.startswith(b"%PDF"))
+        self.assertIn("March-2026", res["Content-Disposition"])
+        res = self.api.get(
+            url,
+            {"start": "2026-03-01", "report_type": "inventory", "end": "2026-03-05"},
+        )
+        self.assertTrue(res.content.startswith(b"%PDF"))
+
+        # Bad periods.
+        self.assertEqual(get(start="2026-03-10", end="2026-03-01").status_code, 400)
+        self.assertEqual(get(start="2099-01-01").status_code, 400)
+        self.assertEqual(get(start="nope").status_code, 400)
+
     def test_pdf_download(self, *_):
         self.make_reports()
         report = AnnualReport.objects.get(year=2026)

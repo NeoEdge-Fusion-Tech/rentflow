@@ -9,8 +9,21 @@ The way out is always one that keeps the history: cancel a booking or an
 invoice, mark a client or product inactive.
 """
 
-# A booking in these states is upcoming, out, or finished: real history.
-BOOKING_DELETABLE_STATUSES = ("request", "cancelled")
+
+def _pieces(booking):
+    """(picked up, still out) across the booking's units."""
+    from django.db.models import Sum
+
+    from inventory.models import BookingItemUnit
+
+    agg = BookingItemUnit.objects.filter(booking_item__booking=booking).aggregate(
+        out=Sum("quantity_picked_up"),
+        good=Sum("quantity_returned_good"),
+        damaged=Sum("quantity_returned_damaged"),
+    )
+    picked = agg["out"] or 0
+    back = (agg["good"] or 0) + (agg["damaged"] or 0)
+    return picked, max(0, picked - back)
 
 
 def _payments_on_booking(booking):
@@ -22,10 +35,20 @@ def _payments_on_booking(booking):
 
 
 def booking_delete_problem(booking):
-    if booking.status not in BOOKING_DELETABLE_STATUSES:
+    """A booking can be deleted only if nothing went out and nothing was
+    paid. Anything else is real history (and stock or money to account for)."""
+    picked, still_out = _pieces(booking)
+    if still_out:
         return (
-            f"Booking #{booking.pk} is {booking.get_status_display().lower()}, "
-            "so it can't be deleted. Cancel it instead; its history is kept."
+            f"Booking #{booking.pk} can't be deleted: {still_out} item"
+            f"{'s are' if still_out != 1 else ' is'} still out with the client. "
+            'Check them in first (choose "Booking cancelled" if the hire was '
+            "called off)."
+        )
+    if picked or booking.status in ("picked_up", "returned", "returned_incomplete"):
+        return (
+            f"Booking #{booking.pk} can't be deleted: its items went out and "
+            "came back, so it's kept as a record of the hire."
         )
     if _payments_on_booking(booking):
         return (
@@ -33,6 +56,29 @@ def booking_delete_problem(booking):
             "deleted. Cancel it instead, so the payments stay on record."
         )
     return None
+
+
+def booking_delete_warnings(booking):
+    """What deleting a booking that may be deleted also removes, for the
+    confirm message."""
+    warnings = []
+    if booking.status in ("reserved", "confirmed", "accepted"):
+        when = f" for {booking.pickup_date:%d %b %Y}" if booking.pickup_date else ""
+        warnings.append(
+            f"It's {booking.get_status_display().lower()}{when}. If the hire "
+            "is off, Cancel keeps a record of it; deleting leaves nothing."
+        )
+    if booking.source == "store" and booking.status not in ("request",):
+        warnings.append("The customer isn't told when a booking is deleted.")
+    invoices = [
+        i.invoice_number or f"#{i.pk}" for i in booking.invoices.all().order_by("pk")
+    ]
+    if invoices:
+        warnings.append(
+            f"Its invoice{'s' if len(invoices) != 1 else ''} "
+            f"{', '.join(invoices)} will be deleted too."
+        )
+    return warnings
 
 
 def client_delete_problem(client):

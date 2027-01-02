@@ -16,6 +16,7 @@ from .models import (
     OrganizationBookingSettings,
     MarketplaceTag,
     HandoverCheck,
+    sync_booking_status,
 )
 from .serializers import (
     ProductCategorySerializer,
@@ -460,6 +461,22 @@ class BookingViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         if problem:
             return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
         return super().destroy(request, *args, **kwargs)
+
+    @action(detail=True, methods=["get"], url_path="delete-check")
+    def delete_check(self, request, pk=None):
+        """Before deleting: {allowed, problem} and, when allowed, what else
+        goes with it (warnings), so the app can warn first."""
+        from .delete_rules import booking_delete_problem, booking_delete_warnings
+
+        booking = self.get_object()
+        problem = booking_delete_problem(booking)
+        return Response(
+            {
+                "allowed": problem is None,
+                "problem": problem,
+                "warnings": [] if problem else booking_delete_warnings(booking),
+            }
+        )
 
     permission_classes = [
         permissions.IsAuthenticated,
@@ -1169,6 +1186,8 @@ class ScanItemAPIView(APIView):
             booking.updated_by = user
             fields.append("updated_by")
         booking.save(update_fields=fields)
+        # Once everything is back, a cancelled hire ends as cancelled.
+        sync_booking_status(booking)
 
     def _checklist(self, request, unit, booking_unit, stage, qty):
         """

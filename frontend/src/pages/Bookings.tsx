@@ -1036,20 +1036,36 @@ export function Bookings() {
       bookings.find((x: any) => x.booking_id === id) ||
       (selectedBooking?.booking_id === id ? selectedBooking : null);
     const label = `#${id}${b?.client_name ? ` for ${b.client_name}` : ""}`;
-    const invoices = (b?.invoices_summary || [])
-      .map((i: any) => i.invoice_number)
-      .filter(Boolean);
+    // The server says whether it may go (not picked up, not paid) and what
+    // goes with it; a booking that can't be deleted gets a warning only.
+    let check: { allowed: boolean; problem?: string; warnings: string[] };
+    try {
+      check = (await BookingService.deleteCheck(id)).data;
+    } catch (e) {
+      showNotification(
+        extractErrorMessage(e, "Couldn't check this booking"),
+        "error",
+      );
+      return;
+    }
+    if (!check.allowed) {
+      showConfirm({
+        title: `Booking ${label} can't be deleted`,
+        message: check.problem || "This booking can't be deleted.",
+        notice: true,
+        onConfirm: () => {},
+      });
+      return;
+    }
     showConfirm({
       title: `Delete booking ${label}?`,
-      message: `Booking ${label} will be deleted for good.${
-        invoices.length
-          ? ` It has ${invoices.join(", ")}: check ${
-              invoices.length === 1 ? "it" : "them"
-            } after.`
-          : ""
-      } This can't be undone.`,
+      message: [
+        `Booking ${label} will be deleted for good.`,
+        ...check.warnings.map((w) => `• ${w}`),
+        "This can't be undone.",
+      ].join("\n"),
       type: "danger",
-      confirmText: "Delete",
+      confirmText: "Delete anyway",
       onConfirm: async () => {
         try {
           setIsLoading(true);

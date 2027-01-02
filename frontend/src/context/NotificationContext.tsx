@@ -25,6 +25,8 @@ interface ConfirmOptions {
   confirmText?: string;
   cancelText?: string;
   type?: "danger" | "info";
+  /** A warning only: one "OK" button, nothing to confirm. */
+  notice?: boolean;
 }
 
 interface NotificationContextType {
@@ -115,27 +117,35 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({
                 <h3 className="text-lg font-bold text-[var(--text-main)] mb-2">
                   {confirmOptions.title}
                 </h3>
-                <p className="text-sm text-[var(--text-muted)] leading-relaxed">
+                <p className="text-sm text-[var(--text-muted)] leading-relaxed whitespace-pre-line">
                   {confirmOptions.message}
                 </p>
               </div>
               <div className="p-4 bg-[var(--bg-app)]/50 border-t border-[var(--border-soft)] flex gap-3">
                 <button
                   onClick={handleCancel}
-                  className="flex-1 px-4 py-2.5 rounded-xl text-sm font-bold text-[var(--text-muted)] hover:bg-[var(--border-subtle)] transition-colors"
-                >
-                  {confirmOptions.cancelText || "Cancel"}
-                </button>
-                <button
-                  onClick={handleConfirm}
-                  className={`flex-1 px-4 py-2.5 rounded-xl text-sm font-bold text-white transition-all shadow-lg ${
-                    confirmOptions.type === "danger"
-                      ? "bg-rose-500 hover:bg-rose-600 shadow-rose-500/20"
-                      : "bg-brand-primary hover:opacity-90 shadow-brand-primary/20"
+                  className={`flex-1 px-4 py-2.5 rounded-xl text-sm font-bold transition-colors ${
+                    confirmOptions.notice
+                      ? "bg-brand-primary text-white hover:opacity-90"
+                      : "text-[var(--text-muted)] hover:bg-[var(--border-subtle)]"
                   }`}
                 >
-                  {confirmOptions.confirmText || "Confirm"}
+                  {confirmOptions.notice
+                    ? confirmOptions.cancelText || "OK"
+                    : confirmOptions.cancelText || "Cancel"}
                 </button>
+                {!confirmOptions.notice && (
+                  <button
+                    onClick={handleConfirm}
+                    className={`flex-1 px-4 py-2.5 rounded-xl text-sm font-bold text-white transition-all shadow-lg ${
+                      confirmOptions.type === "danger"
+                        ? "bg-rose-500 hover:bg-rose-600 shadow-rose-500/20"
+                        : "bg-brand-primary hover:opacity-90 shadow-brand-primary/20"
+                    }`}
+                  >
+                    {confirmOptions.confirmText || "Confirm"}
+                  </button>
+                )}
               </div>
             </motion.div>
           </div>

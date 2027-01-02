@@ -387,6 +387,11 @@ export const BookingService = {
     api.post(`/inventory/bookings/${id}/accept/`, { note }),
   decline: (id: number, reason: string) =>
     api.post(`/inventory/bookings/${id}/decline/`, { reason }),
+  deleteCheck: (id: number) =>
+    api.request({
+      method: "get",
+      url: `/inventory/bookings/${id}/delete-check/`,
+    }),
   cancelBooking: (id: number, reason: string) =>
     api.post(`/inventory/bookings/${id}/cancel-booking/`, { reason }),
   moreTime: (id: number) => api.post(`/inventory/bookings/${id}/more-time/`),
@@ -939,11 +944,19 @@ export const ReportService = {
   pdf: (id: number | string) =>
     api.get(`/reports/annual/${id}/pdf/`, { responseType: "blob" }),
   /** A report built from today's data, without waiting for 1 January. */
-  now: (params: { year: number; report_type: "financial" | "inventory" }) =>
-    api.get("/reports/annual/now/", { params, responseType: "blob" }),
+  now: (params: {
+    year?: number;
+    start?: string;
+    end?: string;
+    report_type: "financial" | "inventory";
+  }) => api.get("/reports/annual/now/", { params, responseType: "blob" }),
   /** The same report as data, to view in the app. */
-  nowData: (params: { year: number; report_type: "financial" | "inventory" }) =>
-    api.get("/reports/annual/now/", { params: { ...params, as: "json" } }),
+  nowData: (params: {
+    year?: number;
+    start?: string;
+    end?: string;
+    report_type: "financial" | "inventory";
+  }) => api.get("/reports/annual/now/", { params: { ...params, as: "json" } }),
   generate: (body: {
     year: number;
     organization?: number | string;

@@ -124,26 +124,52 @@ class AnnualReportViewSet(viewsets.ReadOnlyModelViewSet):
     def now(self, request):
         """GET ?year=&report_type=financial|inventory: a report built now
         from today's data, without waiting for 1 January (issue 33). For this
-        year it covers 1 January to today. Nothing is saved. A PDF, or with
-        ?as=json the same data a saved report has, to view in the app."""
-        from .builders import BUILDERS
+        year it covers 1 January to today. Or ?start=&end= (YYYY-MM-DD) for
+        any period: a day, a month, a quarter or dates of your choosing.
+        Nothing is saved. A PDF, or with ?as=json the same data a saved
+        report has, to view in the app."""
+        from datetime import date
+
+        from .builders import BUILDERS, custom_period
 
         org = request.user.organization
         if org is None:
             return Response({"error": "No organization."}, status=400)
         today = timezone.now().astimezone(org.tzinfo).date()
-        try:
-            year = int(request.query_params.get("year") or today.year)
-        except ValueError:
-            return Response({"error": "Invalid year."}, status=400)
-        if year > today.year or year < 2000:
-            return Response(
-                {"error": "Choose this year or an earlier one."}, status=400
-            )
         report_type = request.query_params.get("report_type") or "financial"
         if report_type not in AnnualReport.TYPES:
             return Response({"error": "Unknown report type."}, status=400)
-        data = BUILDERS[report_type](org, year)
+        start = request.query_params.get("start")
+        end = request.query_params.get("end") or start
+        if start:
+            try:
+                start, end = date.fromisoformat(start), date.fromisoformat(end)
+            except ValueError:
+                return Response({"error": "Dates must be YYYY-MM-DD."}, status=400)
+            if end < start:
+                return Response(
+                    {"error": "The end date is before the start date."}, status=400
+                )
+            if start > today:
+                return Response({"error": "The period hasn't started yet."}, status=400)
+            if start.year < 2000 or (end - start).days > 3 * 366:
+                return Response(
+                    {"error": "Choose a period of up to three years."}, status=400
+                )
+            year = start.year
+            data = BUILDERS[report_type](org, period=custom_period(org, start, end))
+            so_far = end >= today
+        else:
+            try:
+                year = int(request.query_params.get("year") or today.year)
+            except ValueError:
+                return Response({"error": "Invalid year."}, status=400)
+            if year > today.year or year < 2000:
+                return Response(
+                    {"error": "Choose this year or an earlier one."}, status=400
+                )
+            data = BUILDERS[report_type](org, year)
+            so_far = year == today.year
         currency = data.get("currency", {})
         report = AnnualReport(
             organization=org,
@@ -154,7 +180,7 @@ class AnnualReportViewSet(viewsets.ReadOnlyModelViewSet):
             currency_symbol=currency.get("symbol", ""),
             generated_at=timezone.now(),
         )
-        report.so_far = year == today.year
+        report.so_far = so_far
         if request.query_params.get("as") == "json":
             body = AnnualReportDetailSerializer(report).data
             body["so_far"] = report.so_far

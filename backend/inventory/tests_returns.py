@@ -103,7 +103,11 @@ class ReturnReasonTests(KitTestCase):
         booking.refresh_from_db()
         self.assertEqual(booking.return_reason, Booking.RETURN_CANCELLED)
         self.assertEqual(booking.cancel_reason, "Event was called off by the client")
-        self.assertEqual(booking.status, "returned")
+        # Called off: it ends as cancelled, not returned. Paid, so the
+        # invoice stays for the refund.
+        self.assertEqual(booking.status, "cancelled")
+        invoice.refresh_from_db()
+        self.assertNotEqual(invoice.status, "cancelled")
 
         data = self.api.get(f"/api/payment/invoices/{invoice.pk}/").json()
         self.assertTrue(data["refund"]["allowed"])
@@ -130,6 +134,30 @@ class ReturnReasonTests(KitTestCase):
         booking.refresh_from_db()
         self.assertEqual(booking.refund_state, "paid")
 
+    def test_cancelled_return_closes_the_unpaid_invoice(self):
+        booking = self.picked_up_booking()
+        invoice = Invoice.objects.create(
+            organization=self.org,
+            booking=booking,
+            client=self.customer,
+            status="issued",
+            total_amount=Decimal("10000"),
+        )
+        self.scan(
+            serial_number="CAM-1",
+            action="return",
+            condition_submitted=True,
+            return_reason="cancelled",
+            return_note="Client got an alternative",
+        )
+        booking.refresh_from_db()
+        invoice.refresh_from_db()
+        self.assertEqual(booking.status, "cancelled")
+        self.assertEqual(invoice.status, "cancelled")
+        # And it can't be deleted: the items went out.
+        res = self.api.delete(f"/api/inventory/bookings/{booking.pk}/")
+        self.assertEqual(res.status_code, 400)
+
     def test_after_use_return_is_not_refundable(self):
         booking = self.picked_up_booking()
         invoice = Invoice.objects.create(
@@ -143,3 +171,39 @@ class ReturnReasonTests(KitTestCase):
         self.assertEqual(booking.return_reason, Booking.RETURN_AFTER_USE)
         data = self.api.get(f"/api/payment/invoices/{invoice.pk}/").json()
         self.assertIsNone(data["refund"])
+
+
+class DeleteBookingTests(KitTestCase):
+    def test_items_out_block_delete_with_a_warning(self):
+        unit = self.make_unit("CAM-9")
+        bu = self.book(unit)
+        self.scan(serial_number="CAM-9", action="pickup")
+        booking = bu.booking_item.booking
+        # Even a wrongly cancelled booking can't be deleted while items are out.
+        Booking.objects.filter(pk=booking.pk).update(status="cancelled")
+        url = f"/api/inventory/bookings/{booking.pk}/"
+        check = self.api.get(f"{url}delete-check/").json()
+        self.assertFalse(check["allowed"])
+        self.assertIn("still out", check["problem"])
+        self.assertEqual(self.api.delete(url).status_code, 400)
+        self.assertTrue(Booking.objects.filter(pk=booking.pk).exists())
+
+    def test_returned_booking_is_kept(self):
+        unit = self.make_unit("CAM-8")
+        bu = self.book(unit)
+        self.scan(serial_number="CAM-8", action="pickup")
+        self.scan(serial_number="CAM-8", action="return", condition_submitted=True)
+        booking = bu.booking_item.booking
+        check = self.api.get(
+            f"/api/inventory/bookings/{booking.pk}/delete-check/"
+        ).json()
+        self.assertFalse(check["allowed"])
+        self.assertIn("came back", check["problem"])
+
+    def test_untouched_booking_can_be_deleted(self):
+        unit = self.make_unit("CAM-7")
+        booking = self.book(unit).booking_item.booking
+        url = f"/api/inventory/bookings/{booking.pk}/"
+        check = self.api.get(f"{url}delete-check/").json()
+        self.assertTrue(check["allowed"], check)
+        self.assertEqual(self.api.delete(url).status_code, 204)
