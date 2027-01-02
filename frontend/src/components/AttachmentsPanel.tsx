@@ -7,10 +7,11 @@ import {
   Loader2,
   Paperclip,
   X,
+  Link2,
 } from "lucide-react";
 import { AttachmentService, AttachmentTarget } from "../api";
 import { useNotification } from "../context/NotificationContext";
-import { compressImage } from "../utils/compressImage";
+import { compressImage, shrinkToFit } from "../utils/compressImage";
 import { cn } from "../utils";
 
 export interface AttachmentKindOption {
@@ -25,6 +26,7 @@ interface Attachment {
   original_name: string;
   size: number;
   is_pdf: boolean;
+  is_link?: boolean;
   uploaded_by_name: string | null;
   created_at: string;
 }
@@ -35,6 +37,9 @@ interface AttachmentsPanelProps {
   kinds: AttachmentKindOption[];
   /** Called with the new count whenever files are added or removed. */
   onCountChange?: (count: number) => void;
+  /** Largest file allowed (photos are shrunk to fit). A link can be added
+   *  instead of a file when this is set. */
+  maxBytes?: number;
 }
 
 const ACCEPT =
@@ -51,7 +56,10 @@ export function AttachmentsPanel({
   objectId,
   kinds,
   onCountChange,
+  maxBytes,
 }: AttachmentsPanelProps) {
+  const [link, setLink] = useState("");
+  const [savingLink, setSavingLink] = useState(false);
   const { showNotification, showConfirm } = useNotification();
   const [items, setItems] = useState<Attachment[]>([]);
   const [loading, setLoading] = useState(true);
@@ -88,7 +96,20 @@ export function AttachmentsPanel({
       const entry = { name: original.name, progress: 0 };
       setUploads((u) => [...u, entry]);
       try {
-        const file = await compressImage(original);
+        const file = maxBytes
+          ? await shrinkToFit(original, maxBytes)
+          : await compressImage(original);
+        if (maxBytes && file.size > maxBytes) {
+          showNotification(
+            `${original.name} is ${formatSize(
+              file.size,
+            )}; the most is ${formatSize(
+              maxBytes,
+            )} a file. Add a link to it instead.`,
+            "error",
+          );
+          continue;
+        }
         const res = await AttachmentService.upload(
           target,
           objectId,
@@ -116,6 +137,39 @@ export function AttachmentsPanel({
       } finally {
         setUploads((u) => u.filter((x) => x !== entry));
       }
+    }
+  };
+
+  const addLink = async () => {
+    const value = link.trim();
+    if (!value) return;
+    setSavingLink(true);
+    try {
+      const res = await AttachmentService.addLink(
+        target,
+        objectId,
+        kind,
+        value,
+      );
+      setItems((prev) => {
+        const next = [res.data, ...prev];
+        onCountChange?.(next.length);
+        return next;
+      });
+      setLink("");
+    } catch (e: any) {
+      const detail = e.response?.data;
+      showNotification(
+        String(
+          (detail &&
+            typeof detail === "object" &&
+            Object.values(detail).flat().filter(Boolean).join(" ")) ||
+            "Couldn't add that link.",
+        ),
+        "error",
+      );
+    } finally {
+      setSavingLink(false);
     }
   };
 
@@ -193,7 +247,9 @@ export function AttachmentsPanel({
         </p>
         <p className="text-xs text-[var(--text-muted)]">
           Drop files here or click to browse · JPG, PNG, WebP, HEIC or PDF ·
-          photos are compressed automatically
+          {maxBytes
+            ? ` up to ${formatSize(maxBytes)} a file (photos are shrunk to fit)`
+            : " photos are compressed automatically"}
         </p>
         <input
           ref={inputRef}
@@ -207,6 +263,35 @@ export function AttachmentsPanel({
           }}
         />
       </div>
+
+      {maxBytes && (
+        <div className="flex gap-2">
+          <div className="relative flex-1">
+            <Link2 className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--text-muted)]" />
+            <input
+              type="url"
+              value={link}
+              onChange={(e) => setLink(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addLink();
+                }
+              }}
+              placeholder="Or paste a link (Drive, bank receipt page...)"
+              className="w-full h-10 pl-9 pr-3 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl text-sm text-[var(--text-main)] outline-none focus:border-brand-primary"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={addLink}
+            disabled={savingLink || !link.trim()}
+            className="px-3 h-10 rounded-xl border border-[var(--border-soft)] text-xs font-bold text-brand-primary disabled:opacity-50"
+          >
+            {savingLink ? "Adding…" : "Add link"}
+          </button>
+        </div>
+      )}
 
       {uploads.map((u, i) => (
         <div
@@ -247,7 +332,9 @@ export function AttachmentsPanel({
                 rel="noreferrer"
                 className="w-12 h-12 rounded-lg overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-soft)] flex items-center justify-center shrink-0"
               >
-                {item.is_pdf || !item.url ? (
+                {item.is_link ? (
+                  <Link2 className="w-5 h-5 text-brand-primary" />
+                ) : item.is_pdf || !item.url ? (
                   <FileText className="w-5 h-5 text-rose-500" />
                 ) : (
                   <img
@@ -268,7 +355,7 @@ export function AttachmentsPanel({
                 <p className="text-xs text-[var(--text-muted)] truncate">
                   {[
                     kindLabel(item.kind),
-                    formatSize(item.size),
+                    item.is_link ? "Link" : formatSize(item.size),
                     new Date(item.created_at).toLocaleDateString(),
                     item.uploaded_by_name,
                   ]

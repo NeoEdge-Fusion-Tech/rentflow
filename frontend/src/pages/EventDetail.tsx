@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
   TrendingUp,
@@ -29,9 +29,15 @@ import {
   InvoiceService,
   ProjectFeedbackService,
   FeedbackService,
+  PROOF_MAX_BYTES,
 } from "../api";
 import { ActionMenu } from "../components/ActionMenu";
 import { AttachmentsModal } from "../components/AttachmentsPanel";
+import {
+  ExpenseProof,
+  PendingProof,
+  uploadPendingProof,
+} from "../components/ExpenseProof";
 import {
   PayDebtModal,
   isPayableExpense,
@@ -51,6 +57,8 @@ import { InvoiceMultiSelect } from "../components/InvoiceMultiSelect";
 
 export function EventDetail() {
   const { id } = useParams();
+  // ?expense=ID (from Payables) opens that cost once the costs load.
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { showNotification, showConfirm } = useNotification();
 
@@ -72,6 +80,7 @@ export function EventDetail() {
   const [isAddExpenseOpen, setIsAddExpenseOpen] = useState(false);
   const [isExpenseSaving, setIsExpenseSaving] = useState(false);
   const [editingExpense, setEditingExpense] = useState<any>(null);
+  const [pendingProof, setPendingProof] = useState<PendingProof[]>([]);
 
   const [isCloneExpenseOpen, setIsCloneExpenseOpen] = useState(false);
   const [availableEvents, setAvailableEvents] = useState<any[]>([]);
@@ -117,8 +126,16 @@ export function EventDetail() {
   const fetchExpenses = async () => {
     if (!id) return;
     try {
-      const res = await ExpenseService.getAll({ event: id });
-      setExpenses(res.data.results || res.data);
+      const res = await ExpenseService.getAll({ event: id, page_size: 1000 });
+      const list = res.data.results || res.data;
+      setExpenses(list);
+      const wanted = searchParams.get("expense");
+      if (wanted) {
+        const exp = list.find((e: any) => String(e.expense_id) === wanted);
+        if (exp) openEditExpense(exp);
+        searchParams.delete("expense");
+        setSearchParams(searchParams, { replace: true });
+      }
     } catch (e) {
       console.error(e);
     }
@@ -218,6 +235,7 @@ export function EventDetail() {
       creditor: null,
       pay_by: "",
     });
+    setPendingProof([]);
     setIsAddExpenseOpen(true);
   };
 
@@ -295,6 +313,7 @@ export function EventDetail() {
       creditor: expense.creditor ?? null,
       pay_by: expense.pay_by || "",
     });
+    setPendingProof([]);
     setIsAddExpenseOpen(true);
   };
 
@@ -325,6 +344,21 @@ export function EventDetail() {
       const saved = editingExpense
         ? (await ExpenseService.update(editingExpense.expense_id, payload)).data
         : (await ExpenseService.create(payload)).data;
+      if (!editingExpense && pendingProof.length && saved?.expense_id) {
+        const failed = await uploadPendingProof(
+          "expense",
+          saved.expense_id,
+          pendingProof,
+        );
+        if (failed.length)
+          showNotification(
+            `Saved, but these didn't upload: ${failed.join(
+              ", ",
+            )}. Add them from Receipts.`,
+            "warning",
+          );
+        setPendingProof([]);
+      }
       if (saved?.claim_status === "pending") {
         showNotification(
           "Saved. An admin needs to approve this claim before it counts as owed.",
@@ -389,7 +423,7 @@ export function EventDetail() {
   const openCloneExpenseModal = async () => {
     setIsCloneExpenseOpen(true);
     try {
-      const res = await EventService.getAll();
+      const res = await EventService.getAll({ page_size: 1000 });
       setAvailableEvents(res.data.results || res.data);
     } catch (e) {
       console.error(e);
@@ -1300,6 +1334,13 @@ export function EventDetail() {
                   }
                 />
 
+                <ExpenseProof
+                  target="expense"
+                  objectId={editingExpense?.expense_id ?? null}
+                  pending={pendingProof}
+                  onPendingChange={setPendingProof}
+                />
+
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-[var(--text-muted)]">
                     Description
@@ -1515,6 +1556,7 @@ export function EventDetail() {
           title="Receipts & invoices"
           subtitle={receiptsFor.name}
           target="expense"
+          maxBytes={PROOF_MAX_BYTES}
           objectId={receiptsFor.expense_id}
           kinds={[
             { value: "payment_receipt", label: "Payment receipt" },

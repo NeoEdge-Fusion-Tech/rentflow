@@ -453,6 +453,9 @@ class ValidationBookingDetailView(APIView):
                 "booking_id": booking.booking_id,
                 "booking_title": booking.booking_title,
                 "status": booking.status,
+                # Asked at the first check in (after use / cancelled).
+                "return_reason": booking.return_reason,
+                "cancel_reason": booking.cancel_reason,
                 "client_name": _client_name(booking),
                 "contact_name": booking.contact_name,
                 "contact_phone": booking.contact_phone,

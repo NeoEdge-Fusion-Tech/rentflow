@@ -1,0 +1,145 @@
+"""Picked-up bookings can't be cancelled; check ins say why items are back
+(after use, or the booking was cancelled), and a booking cancelled after
+pickup can be refunded from its invoice."""
+
+from decimal import Decimal
+
+from inventory.models import Booking
+from inventory.tests import KitTestCase
+from payment.models import Invoice, Payment
+
+
+class ReturnReasonTests(KitTestCase):
+    def picked_up_booking(self, serial="CAM-1"):
+        unit = self.make_unit(serial)
+        bu = self.book(unit)
+        self.assertTrue(
+            self.scan(serial_number=serial, action="pickup").json()["success"]
+        )
+        booking = bu.booking_item.booking
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, "picked_up")
+        return booking
+
+    def test_picked_up_booking_cant_be_cancelled_any_way(self):
+        booking = self.picked_up_booking()
+        url = f"/api/inventory/bookings/{booking.pk}/"
+        res = self.api.patch(url, {"status": "cancelled"}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("picked up", str(res.data))
+        res = self.api.post(f"{url}cancel-booking/", {"reason": "x"}, format="json")
+        self.assertEqual(res.status_code, 400)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, "picked_up")
+
+    def test_returned_booking_cant_be_cancelled_either(self):
+        booking = self.picked_up_booking()
+        self.scan(serial_number="CAM-1", action="return", condition_submitted=True)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, "returned")
+        res = self.api.patch(
+            f"/api/inventory/bookings/{booking.pk}/",
+            {"status": "cancelled"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+
+    def test_first_check_in_asks_why(self):
+        booking = self.picked_up_booking()
+        res = self.api.post(
+            "/api/inventory/scan/",
+            {
+                "serial_number": "CAM-1",
+                "action": "return",
+                "condition_submitted": True,
+            },
+            format="json",
+        ).json()
+        self.assertTrue(res.get("requires_return_reason"), res)
+        # Cancelled needs a reason.
+        res = self.scan(
+            serial_number="CAM-1",
+            action="return",
+            condition_submitted=True,
+            return_reason="cancelled",
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("why", res.json()["error"])
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, "picked_up")
+        self.assertEqual(booking.return_reason, "")
+
+    def test_cancelled_return_records_the_reason_and_allows_a_refund(self):
+        booking = self.picked_up_booking()
+        invoice = Invoice.objects.create(
+            organization=self.org,
+            booking=booking,
+            client=self.customer,
+            status="issued",
+            total_amount=Decimal("10000"),
+        )
+        Payment.objects.create(
+            organization=self.org,
+            invoice_record=invoice,
+            amount=Decimal("10000"),
+            status="completed",
+        )
+        # Not refundable before the items are back as "cancelled".
+        res = self.api.post(
+            f"/api/payment/invoices/{invoice.pk}/refund/",
+            {"amount": "1"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+
+        res = self.scan(
+            serial_number="CAM-1",
+            action="return",
+            condition_submitted=True,
+            return_reason="cancelled",
+            return_note="Event was called off by the client",
+        ).json()
+        self.assertTrue(res["success"], res)
+        booking.refresh_from_db()
+        self.assertEqual(booking.return_reason, Booking.RETURN_CANCELLED)
+        self.assertEqual(booking.cancel_reason, "Event was called off by the client")
+        self.assertEqual(booking.status, "returned")
+
+        data = self.api.get(f"/api/payment/invoices/{invoice.pk}/").json()
+        self.assertTrue(data["refund"]["allowed"])
+        self.assertEqual(Decimal(data["refund"]["max_amount"]), Decimal("10000"))
+
+        too_much = self.api.post(
+            f"/api/payment/invoices/{invoice.pk}/refund/",
+            {"amount": "10001"},
+            format="json",
+        )
+        self.assertEqual(too_much.status_code, 400)
+        res = self.api.post(
+            f"/api/payment/invoices/{invoice.pk}/refund/",
+            {"amount": "7000"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 201, res.data)
+        inv = res.data["invoice"]
+        self.assertEqual(Decimal(inv["refunded"]), Decimal("7000"))
+        self.assertEqual(Decimal(inv["net_total"]), Decimal("3000"))
+        self.assertEqual(Decimal(inv["refund_due"]), Decimal("0"))
+        self.assertEqual(Decimal(inv["refund"]["max_amount"]), Decimal("3000"))
+        self.assertIn("called off", inv["credit_notes"][0]["reason"])
+        booking.refresh_from_db()
+        self.assertEqual(booking.refund_state, "paid")
+
+    def test_after_use_return_is_not_refundable(self):
+        booking = self.picked_up_booking()
+        invoice = Invoice.objects.create(
+            organization=self.org,
+            booking=booking,
+            status="issued",
+            total_amount=Decimal("500"),
+        )
+        self.scan(serial_number="CAM-1", action="return", condition_submitted=True)
+        booking.refresh_from_db()
+        self.assertEqual(booking.return_reason, Booking.RETURN_AFTER_USE)
+        data = self.api.get(f"/api/payment/invoices/{invoice.pk}/").json()
+        self.assertIsNone(data["refund"])

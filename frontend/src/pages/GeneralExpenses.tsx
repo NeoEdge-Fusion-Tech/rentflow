@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   Plus,
   Search,
@@ -14,11 +15,16 @@ import {
   Paperclip,
   HandCoins,
 } from "lucide-react";
-import { GeneralExpenseService } from "@/src/api";
+import { GeneralExpenseService, PROOF_MAX_BYTES } from "@/src/api";
 import { useNotification } from "../context/NotificationContext";
 import { cn } from "@/src/utils";
 import { ActionMenu } from "../components/ActionMenu";
 import { AttachmentsModal } from "../components/AttachmentsPanel";
+import {
+  ExpenseProof,
+  PendingProof,
+  uploadPendingProof,
+} from "../components/ExpenseProof";
 import {
   PayDebtModal,
   isPayableExpense,
@@ -81,13 +87,15 @@ export function GeneralExpenses() {
   });
   // Part repaid: who is owed can't change any more.
   const [fundingLocked, setFundingLocked] = useState(false);
+  // Proof added before a new expense is saved; uploaded right after.
+  const [pendingProof, setPendingProof] = useState<PendingProof[]>([]);
 
   const defaultCurrencySymbol = localStorage.getItem("currencySymbol") || "$";
 
   const fetchExpenses = async (page = 1) => {
     try {
       setIsLoading(true);
-      const params: any = { page };
+      const params: any = { page, page_size: itemsPerPage };
       if (searchQuery) params.search = searchQuery;
       if (startDate) params.date__gte = startDate;
       if (endDate) params.date__lte = endDate;
@@ -111,9 +119,24 @@ export function GeneralExpenses() {
     }
   };
 
+  // ?expense=ID (from Payables) opens that expense, whatever page it's on.
+  const [searchParams, setSearchParams] = useSearchParams();
+  useEffect(() => {
+    const wanted = searchParams.get("expense");
+    if (!wanted) return;
+    GeneralExpenseService.get(wanted)
+      .then((res) => openEditModal(res.data))
+      .catch(() => showNotification("That expense wasn't found.", "error"))
+      .finally(() => {
+        searchParams.delete("expense");
+        setSearchParams(searchParams, { replace: true });
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     fetchExpenses(currentPage);
-  }, [currentPage, searchQuery, startDate, endDate, category]);
+  }, [currentPage, searchQuery, startDate, endDate, category, itemsPerPage]);
 
   // Totals per category for the dates picked (issue 74).
   useEffect(() => {
@@ -144,6 +167,7 @@ export function GeneralExpenses() {
       category: "other",
     });
     setFundingLocked(false);
+    setPendingProof([]);
     setIsModalOpen(true);
   };
 
@@ -195,6 +219,7 @@ export function GeneralExpenses() {
       category: expense.category || "other",
     });
     setFundingLocked(Number(expense.amount_repaid) > 0);
+    setPendingProof([]);
     setIsModalOpen(true);
   };
 
@@ -243,6 +268,21 @@ export function GeneralExpenses() {
       } else {
         saved = (await GeneralExpenseService.create(payload)).data;
         showNotification("Expense created", "success");
+        if (pendingProof.length && saved?.general_expense_id) {
+          const failed = await uploadPendingProof(
+            "general_expense",
+            saved.general_expense_id,
+            pendingProof,
+          );
+          if (failed.length)
+            showNotification(
+              `Saved, but these didn't upload: ${failed.join(
+                ", ",
+              )}. Add them from Receipts.`,
+              "warning",
+            );
+          setPendingProof([]);
+        }
       }
       if (saved?.claim_status === "pending") {
         showNotification(
@@ -269,10 +309,8 @@ export function GeneralExpenses() {
     });
   };
 
-  const displayedExpenses = expenses.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage,
-  );
+  // The server already sends just this page (page_size above).
+  const displayedExpenses = expenses;
 
   return (
     <div className="space-y-6">
@@ -779,6 +817,13 @@ export function GeneralExpenses() {
                   }
                 />
 
+                <ExpenseProof
+                  target="general_expense"
+                  objectId={editingId}
+                  pending={pendingProof}
+                  onPendingChange={setPendingProof}
+                />
+
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-[var(--text-muted)]">
                     Date (Optional)
@@ -856,6 +901,7 @@ export function GeneralExpenses() {
           title="Receipts & invoices"
           subtitle={receiptsFor.name}
           target="general_expense"
+          maxBytes={PROOF_MAX_BYTES}
           objectId={receiptsFor.general_expense_id}
           kinds={[
             { value: "payment_receipt", label: "Payment receipt" },

@@ -510,6 +510,19 @@ class Booking(models.Model):
     cancelled_by = models.CharField(max_length=10, blank=True, default="")
     cancel_reason = models.CharField(max_length=255, blank=True, default="")
     cancelled_at = models.DateTimeField(null=True, blank=True)
+    # Why the items came back, asked at the first check in. "cancelled":
+    # the hire was called off after pickup (the reason is in cancel_reason),
+    # and the invoice can then be refunded.
+    RETURN_AFTER_USE = "after_use"
+    RETURN_CANCELLED = "cancelled"
+    RETURN_REASONS = [
+        ("", "Not returned yet"),
+        (RETURN_AFTER_USE, "Returned after use"),
+        (RETURN_CANCELLED, "Cancelled after pickup"),
+    ]
+    return_reason = models.CharField(
+        max_length=10, choices=RETURN_REASONS, blank=True, default=""
+    )
     REFUND_STATES = [
         ("", "None"),
         ("due", "Refund due"),

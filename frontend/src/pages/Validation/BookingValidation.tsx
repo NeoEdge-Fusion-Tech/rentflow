@@ -868,6 +868,12 @@ function HandoverSheet({
   const [error, setError] = useState<string | null>(null);
   // Free-text comment on a check in (condition, where it was left, ...).
   const [comment, setComment] = useState("");
+  // Why it's back, asked on the booking's first check in only.
+  const askWhy = isIn && !booking.return_reason;
+  const [whyBack, setWhyBack] = useState<"" | "after_use" | "cancelled">("");
+  const [cancelNote, setCancelNote] = useState("");
+  const whyMissing =
+    askWhy && (!whyBack || (whyBack === "cancelled" && !cancelNote.trim()));
 
   const send = async (body: any) => {
     setBusy(true);
@@ -878,6 +884,9 @@ function HandoverSheet({
         setPayload(body);
         setPrompt(res.data);
         return;
+      }
+      if (res.data.requires_return_reason) {
+        throw new Error("Choose why it's coming back.");
       }
       if (res.data.requires_quantity || res.data.requires_condition) {
         throw new Error(res.data.message || "More details needed.");
@@ -907,6 +916,10 @@ function HandoverSheet({
     };
     if (unit.serial_number) body.serial_number = unit.serial_number;
     if (isIn && comment.trim()) body.checklist_note = comment.trim();
+    if (askWhy) {
+      body.return_reason = whyBack;
+      if (whyBack === "cancelled") body.return_note = cancelNote.trim();
+    }
     if (isBulk) {
       if (isIn) {
         body.qty_good = qty - damaged - lost;
@@ -1098,6 +1111,63 @@ function HandoverSheet({
               </p>
             )}
 
+            {askWhy && (
+              <div className="space-y-2">
+                <span className="block text-xs font-bold text-[var(--text-muted)] uppercase tracking-widest">
+                  Why is it coming back?
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      ["after_use", "Returned after use"],
+                      ["cancelled", "Booking cancelled"],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setWhyBack(k)}
+                      className={cn(
+                        "h-12 rounded-xl border-2 text-sm font-bold transition-colors",
+                        whyBack === k
+                          ? k === "cancelled"
+                            ? "border-amber-500 bg-amber-500/10 text-amber-700"
+                            : "border-brand-primary bg-brand-primary/10 text-brand-primary"
+                          : "border-[var(--border-soft)] text-[var(--text-muted)]",
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {whyBack === "cancelled" && (
+                  <label className="block space-y-1.5">
+                    <span className="block text-xs font-bold text-[var(--text-muted)] uppercase tracking-widest">
+                      Why was it cancelled? *
+                    </span>
+                    <textarea
+                      value={cancelNote}
+                      onChange={(e) => setCancelNote(e.target.value)}
+                      rows={2}
+                      maxLength={255}
+                      placeholder="e.g. the client called off the event"
+                      className="w-full px-3 py-2 bg-[var(--bg-app)] border border-amber-500/40 rounded-xl text-sm text-[var(--text-main)] outline-none focus:border-amber-500 resize-none"
+                    />
+                    <span className="block text-[11px] text-[var(--text-muted)]">
+                      The booking is marked cancelled after pickup, and you can
+                      refund the client from its invoice.
+                    </span>
+                  </label>
+                )}
+              </div>
+            )}
+            {isIn && booking.return_reason === "cancelled" && (
+              <p className="text-xs font-bold text-amber-700 p-2 rounded-lg bg-amber-500/10">
+                Booking cancelled after pickup
+                {booking.cancel_reason && `: ${booking.cancel_reason}`}
+              </p>
+            )}
+
             {isIn && (
               <label className="block space-y-1.5">
                 <span className="block text-xs font-bold text-[var(--text-muted)] uppercase tracking-widest">
@@ -1130,7 +1200,7 @@ function HandoverSheet({
 
             <button
               type="button"
-              disabled={busy || remaining < 1}
+              disabled={busy || remaining < 1 || whyMissing}
               onClick={start}
               className="w-full h-14 bg-brand-primary text-brand-accent rounded-xl font-black text-sm uppercase tracking-widest hover:opacity-90 disabled:opacity-50"
             >

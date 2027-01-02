@@ -606,6 +606,12 @@ class BookingViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         # so the customer is told and refunds are worked out.
         # "Picked up" means the items went out: check them out, so the stock
         # moves too (issue 38).
+        # Once anything has gone out, the booking is finished by checking it
+        # in (with the reason "cancelled" if the hire was called off), never
+        # by cancelling: stock would be left out with nothing to bring it in.
+        if wants == "cancelled" and before != "cancelled":
+            if store_flow.was_picked_up(booking):
+                raise ValidationError({"error": store_flow.PICKED_UP_CANT_CANCEL})
         if wants == "picked_up" and before != "picked_up":
             out = sum(i.total_picked_up or 0 for i in booking.items.all())
             if out == 0:
@@ -688,8 +694,8 @@ class BookingViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         def step(b, f):
             if b.source == "store":
                 return f.cancel(b, "owner", reason, user=request.user)
-            if b.status in ("picked_up", "returned", "returned_incomplete"):
-                raise f.FlowError("Items have already gone out.")
+            if f.was_picked_up(b):
+                raise f.FlowError(f.PICKED_UP_CANT_CANCEL)
             b.status = "cancelled"
             b.cancelled_by, b.cancel_reason = "owner", reason[:255]
             b.cancelled_at = timezone.now()
@@ -1104,6 +1110,66 @@ def note_lost(booking_unit, unit, qty):
 class ScanItemAPIView(APIView):
     permission_classes = [permissions.IsAuthenticated, HasPaidSubscription]
 
+    @staticmethod
+    def _return_reason(request, booking):
+        """On a booking's first check in, why it's coming back: after use, or
+        the hire was cancelled after pickup (then a reason is required).
+        Returns (reason, note, None) or (None, None, Response) to send back."""
+        if booking.return_reason:
+            return booking.return_reason, "", None
+        reason = (request.data.get("return_reason") or "").strip()
+        note = (request.data.get("return_note") or "").strip()
+        if not reason:
+            return (
+                None,
+                None,
+                Response(
+                    {
+                        "requires_return_reason": True,
+                        "booking_id": booking.booking_id,
+                        "message": "Why is this coming back: returned after "
+                        "use, or the booking was cancelled?",
+                    }
+                ),
+            )
+        if reason not in (Booking.RETURN_AFTER_USE, Booking.RETURN_CANCELLED):
+            return (
+                None,
+                None,
+                Response(
+                    {"error": "Choose why it's coming back."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                ),
+            )
+        if reason == Booking.RETURN_CANCELLED and not note:
+            return (
+                None,
+                None,
+                Response(
+                    {"error": "Say why the booking was cancelled."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                ),
+            )
+        return reason, note, None
+
+    @staticmethod
+    def _save_return_reason(booking, reason, note, user):
+        """Kept on the booking once the first return has gone through."""
+        if booking.return_reason or not reason:
+            return
+        booking.refresh_from_db()
+        booking.return_reason = reason
+        fields = ["return_reason"]
+        if reason == Booking.RETURN_CANCELLED:
+            booking.cancelled_by = "owner"
+            booking.cancel_reason = note[:255]
+            booking.cancelled_at = timezone.now()
+            fields += ["cancelled_by", "cancel_reason", "cancelled_at"]
+        if user is not None:
+            booking.updated_by = user
+            fields.append("updated_by")
+        booking.save(update_fields=fields)
+
     def _checklist(self, request, unit, booking_unit, stage, qty):
         """
         Returns (lines, None) when the handover may proceed: lines is empty
@@ -1406,6 +1472,11 @@ class ScanItemAPIView(APIView):
                         {"error": "No items currently picked up for this bulk unit"},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
+                why, why_note, ask = self._return_reason(
+                    request, booking_unit.booking_item.booking
+                )
+                if ask:
+                    return ask
 
                 if qty_good is None and qty_damaged is None and qty_lost is None:
                     total_out = booking_unit.quantity_picked_up - (
@@ -1527,6 +1598,7 @@ class ScanItemAPIView(APIView):
                 item.save()
 
                 booking = item.booking
+                self._save_return_reason(booking, why, why_note, request.user)
                 return Response(
                     {
                         "success": True,
@@ -1558,6 +1630,11 @@ class ScanItemAPIView(APIView):
                         },
                         status=status.HTTP_400_BAD_REQUEST,
                     )
+                why, why_note, ask = self._return_reason(
+                    request, booking_unit.booking_item.booking
+                )
+                if ask:
+                    return ask
 
                 # Check for condition in request
                 if not request.data.get("condition_submitted"):
@@ -1620,6 +1697,7 @@ class ScanItemAPIView(APIView):
                 item.save()
 
                 booking = item.booking
+                self._save_return_reason(booking, why, why_note, request.user)
                 return Response(
                     {
                         "success": True,

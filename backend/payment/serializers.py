@@ -174,6 +174,20 @@ class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
     refund_due = serializers.DecimalField(
         max_digits=20, decimal_places=2, read_only=True
     )
+    refunded = serializers.DecimalField(max_digits=20, decimal_places=2, read_only=True)
+    # A booking cancelled after pickup can be refunded from its invoice.
+    refund = serializers.SerializerMethodField()
+
+    def get_refund(self, obj):
+        booking = getattr(obj, "booking", None)
+        if booking is None or booking.return_reason != "cancelled":
+            return None
+        return {
+            "allowed": obj.refundable > 0 and obj.status != "cancelled",
+            "max_amount": str(obj.refundable),
+            "reason": booking.cancel_reason,
+            "booking_id": booking.booking_id,
+        }
 
     def get_credit_notes(self, obj):
         return [
@@ -220,6 +234,8 @@ class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "credited",
             "net_total",
             "refund_due",
+            "refunded",
+            "refund",
             "notes",
             "line_items",
             "organization_name",

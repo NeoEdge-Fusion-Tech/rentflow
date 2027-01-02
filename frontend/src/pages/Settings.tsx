@@ -541,7 +541,7 @@ export function Settings() {
 
   const fetchUsers = async () => {
     try {
-      const res = await UserService.getAll();
+      const res = await UserService.getAll({ page_size: 1000 });
       setUsers(res.data.results || res.data);
     } catch (e) {
       console.error(e);

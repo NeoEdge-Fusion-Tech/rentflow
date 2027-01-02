@@ -7,7 +7,7 @@ from rest_framework.response import Response
 
 from .models import Attachment
 from .serializers import AttachmentSerializer, validate_upload
-from .targets import allowed_kinds, target_model
+from .targets import allowed_kinds, max_bytes, target_model
 
 
 class AttachmentViewSet(viewsets.ModelViewSet):
@@ -75,10 +75,13 @@ class AttachmentViewSet(viewsets.ModelViewSet):
         if kind not in allowed_kinds(name):
             raise ValidationError({"kind": f"'{kind}' is not allowed on {name}."})
         f = request.FILES.get("file")
+        link = (request.data.get("link") or "").strip()
+        if not f and link:
+            return self._create_link(request, obj, kind, link)
         if not f:
-            raise ValidationError({"file": "Choose a file to upload."})
+            raise ValidationError({"file": "Choose a file to upload, or add a link."})
         try:
-            mime = validate_upload(f)
+            mime = validate_upload(f, max_bytes(name))
         except Exception as e:
             raise ValidationError({"file": getattr(e, "detail", str(e))})
 
@@ -96,8 +99,32 @@ class AttachmentViewSet(viewsets.ModelViewSet):
         data = self.get_serializer(attachment).data
         return Response(data, status=status.HTTP_201_CREATED)
 
+    def _create_link(self, request, obj, kind, link):
+        from urllib.parse import urlparse
+
+        from django.core.validators import URLValidator
+        from django.core.exceptions import ValidationError as DjangoError
+
+        try:
+            URLValidator(schemes=["http", "https"])(link)
+        except DjangoError:
+            raise ValidationError({"link": "Enter a full link, starting https://"})
+        label = (request.data.get("name") or "").strip() or urlparse(link).netloc
+        attachment = Attachment.objects.create(
+            organization=obj.organization,
+            content_type=ContentType.objects.get_for_model(obj),
+            object_id=obj.pk,
+            kind=kind,
+            link=link[:1000],
+            original_name=label[:255],
+            uploaded_by=request.user,
+        )
+        data = self.get_serializer(attachment).data
+        return Response(data, status=status.HTTP_201_CREATED)
+
     def perform_destroy(self, instance):
-        storage, name = instance.file.storage, instance.file.name
+        name = instance.file.name if instance.file else ""
+        storage = instance.file.storage if instance.file else None
         instance.delete()
         if name:
             transaction.on_commit(lambda: storage.delete(name))

@@ -240,8 +240,29 @@ export const AttachmentService = {
         onProgress(Math.round((e.loaded / e.total) * 100)),
     });
   },
+  /** A link to the document instead of a file. */
+  addLink: (
+    target: AttachmentTarget,
+    objectId: number,
+    kind: string,
+    link: string,
+    name?: string,
+  ) => {
+    const form = new FormData();
+    form.append("target", target);
+    form.append("object_id", String(objectId));
+    form.append("kind", kind);
+    form.append("link", link);
+    if (name) form.append("name", name);
+    return api.post("/attachments/", form, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+  },
   delete: (id: number) => api.delete(`/attachments/${id}/`),
 };
+
+/** Proof on expenses and debts: 500 KB a file (photos are shrunk to fit). */
+export const PROOF_MAX_BYTES = 500 * 1024;
 
 export const VendorReviewService = {
   getAll: (params?: any) => api.get("/events/vendor-reviews/", { params }),
@@ -571,6 +592,8 @@ export const InvoiceService = {
   restore: (id: number) => api.post(`/payment/invoices/${id}/restore/`),
   creditNote: (id: number, data: { amount: string; reason: string }) =>
     api.post(`/payment/invoices/${id}/credit_note/`, data),
+  refund: (id: number, data: { amount: string; reason: string }) =>
+    api.post(`/payment/invoices/${id}/refund/`, data),
   creditNoteRefunded: (id: number, noteId: number) =>
     api.post(`/payment/invoices/${id}/credit_note/${noteId}/refunded/`),
   parseUpload: (file: File) => {

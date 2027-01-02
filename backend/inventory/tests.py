@@ -84,6 +84,9 @@ class KitTestCase(TestCase):
         )
 
     def scan(self, **data):
+        # Check ins say why the items are back; the app asks on the first one.
+        if data.get("action") == "return":
+            data.setdefault("return_reason", "after_use")
         return self.api.post("/api/inventory/scan/", data, format="json")
 
     def answers(self, lines, overrides=None):

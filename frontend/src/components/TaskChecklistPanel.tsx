@@ -152,7 +152,7 @@ export function TaskChecklistPanel({
       setIsLoading(true);
       await Promise.all([
         fetchTasks(),
-        EventService.getAll()
+        EventService.getAll({ page_size: 1000 })
           .then((res) => setAllEvents(res.data.results || res.data))
           .catch(console.error),
       ]);

@@ -41,9 +41,16 @@ class Attachment(models.Model):
     target = GenericForeignKey("content_type", "object_id")
 
     kind = models.CharField(max_length=32, choices=KIND_CHOICES, default=KIND_OTHER)
+    # A file, or a link to where the document lives (Drive, a bank's
+    # receipt page...) instead of uploading it.
     file = models.FileField(
-        upload_to=attachment_upload_to, storage=attachment_storage, max_length=500
+        upload_to=attachment_upload_to,
+        storage=attachment_storage,
+        max_length=500,
+        blank=True,
+        null=True,
     )
+    link = models.URLField(max_length=1000, blank=True, default="")
     original_name = models.CharField(max_length=255)
     mime_type = models.CharField(max_length=100, blank=True, default="")
     size = models.PositiveIntegerField(default=0)

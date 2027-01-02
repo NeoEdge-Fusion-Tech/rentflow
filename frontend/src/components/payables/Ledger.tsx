@@ -1,4 +1,5 @@
-import { CheckCircle2, Paperclip, Trash2 } from "lucide-react";
+import { CheckCircle2, ExternalLink, Paperclip, Trash2 } from "lucide-react";
+import { Link } from "react-router-dom";
 import { cn } from "@/src/utils";
 import { RevenueDisplay } from "../RevenueDisplay";
 import type { DebtRow, RepaymentRecord } from "../../types";
@@ -126,6 +127,32 @@ export function DebtStatusBadge({
   );
 }
 
+/** Where the expense behind a debt lives: its project, or General expenses. */
+export function expenseLink(d: DebtRow) {
+  if (d.kind === "event" && d.event_id)
+    return `/events/${d.event_id}?expense=${d.expense_id}`;
+  if (d.kind === "general") return `/general-expenses?expense=${d.expense_id}`;
+  return null;
+}
+
+/** "Project: name" or "General expense", linking to the expense. */
+export function ExpenseSource({ d }: { d: DebtRow }) {
+  const to = expenseLink(d);
+  if (!to) return null;
+  return (
+    <Link
+      to={to}
+      className="inline-flex items-center gap-1 text-[11px] font-bold text-brand-primary hover:underline"
+      title="Open the expense"
+    >
+      {d.kind === "event"
+        ? `Project: ${d.event_name || "project"}`
+        : "General expense"}
+      <ExternalLink className="w-3 h-3" />
+    </Link>
+  );
+}
+
 function debtSubtitle(d: DebtRow) {
   if (d.kind === "received")
     return `Money received${d.reference ? ` · ref ${d.reference}` : ""}`;
@@ -172,8 +199,14 @@ export function DebtList({
                 {d.name}
               </p>
               <p className="text-[11px] text-[var(--text-muted)]">
-                {niceDate(d.date)} · {debtSubtitle(d)}
+                {niceDate(d.date)} ·{" "}
+                {d.kind === "received"
+                  ? debtSubtitle(d)
+                  : d.funding_source === "on_credit"
+                    ? "On credit"
+                    : "Paid by someone else"}
               </p>
+              <ExpenseSource d={d} />
               {!closed && d.pay_by && (
                 <p
                   className={cn(

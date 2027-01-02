@@ -329,3 +329,60 @@ class Stage7MoneyTests(PayablesTestCase):
         # Both print, in their own currency.
         pdf = self.api(self.admin).get(f"/api/reports/annual/now/?year={today.year}")
         self.assertEqual(pdf.status_code, 200)
+
+
+from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
+from django.test import override_settings  # noqa: E402
+
+_MEM = {"BACKEND": "django.core.files.storage.InMemoryStorage"}
+
+
+@override_settings(STORAGES={"default": _MEM, "attachments": _MEM, "staticfiles": _MEM})
+class ExpenseProofTests(PayablesTestCase):
+    """Proof on an expense: a file up to 500 KB, or a link."""
+
+    def upload(self, exp_id, **data):
+        return self.api(self.admin).post(
+            "/api/attachments/",
+            {"target": "general_expense", "object_id": exp_id, **data},
+            format="multipart",
+        )
+
+    def test_files_over_500kb_are_refused_and_links_are_kept(self):
+        exp = self.general_expense(self.admin, "100")
+        eid = exp["general_expense_id"]
+        big = SimpleUploadedFile(
+            "slip.pdf", b"%PDF" + b"0" * (501 * 1024), content_type="application/pdf"
+        )
+        res = self.upload(eid, kind="payment_receipt", file=big)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("500 KB", str(res.data))
+        small = SimpleUploadedFile(
+            "slip.pdf", b"%PDF" + b"0" * 1000, content_type="application/pdf"
+        )
+        self.assertEqual(
+            self.upload(eid, kind="payment_receipt", file=small).status_code, 201
+        )
+
+        bad = self.upload(eid, kind="client_invoice", link="not a link")
+        self.assertEqual(bad.status_code, 400)
+        ok = self.upload(
+            eid, kind="client_invoice", link="https://drive.example.com/inv/42"
+        )
+        self.assertEqual(ok.status_code, 201, ok.data)
+        self.assertTrue(ok.data["is_link"])
+        self.assertEqual(ok.data["url"], "https://drive.example.com/inv/42")
+        self.assertEqual(ok.data["original_name"], "drive.example.com")
+        listed = (
+            self.api(self.admin)
+            .get(f"/api/attachments/?target=general_expense&object_id={eid}")
+            .json()
+        )
+        self.assertEqual(len(listed), 2)
+        # Deleting a link has no file to remove.
+        self.assertEqual(
+            self.api(self.admin)
+            .delete(f"/api/attachments/{ok.data['id']}/")
+            .status_code,
+            204,
+        )

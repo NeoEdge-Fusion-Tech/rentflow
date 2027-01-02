@@ -19,7 +19,7 @@ export function TaskChecklist() {
     (async () => {
       setIsLoading(true);
       try {
-        const res = await EventService.getAll();
+        const res = await EventService.getAll({ page_size: 1000 });
         const list = res.data.results || res.data;
         setEvents(list);
         if (!selectedEventId && list.length > 0 && !eventIdParam) {

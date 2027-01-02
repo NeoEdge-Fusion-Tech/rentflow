@@ -305,9 +305,29 @@ class Invoice(models.Model):
         return max(0, self.net_total - self.amount_paid)
 
     @property
+    def refunded(self):
+        """Money already given back: credit notes marked refunded."""
+        from decimal import Decimal
+
+        cache = getattr(self, "_prefetched_objects_cache", {})
+        if "credit_notes" in cache:
+            notes = cache["credit_notes"]
+        elif self.pk:
+            notes = self.credit_notes.all()
+        else:
+            notes = []
+        return sum((c.amount for c in notes if c.refunded), Decimal("0"))
+
+    @property
     def refund_due(self):
-        """Paid more than it is now worth: what goes back to the client."""
-        return max(0, self.amount_paid - self.net_total)
+        """Paid more than it is now worth, less what has been given back."""
+        return max(0, self.amount_paid - self.refunded - self.net_total)
+
+    @property
+    def refundable(self):
+        """The most that can still be refunded: money held on it, up to what
+        the invoice is still worth."""
+        return max(0, min(self.amount_paid - self.refunded, self.net_total))
 
 
 class InvoiceLineItem(models.Model):

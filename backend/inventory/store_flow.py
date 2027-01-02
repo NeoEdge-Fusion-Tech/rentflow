@@ -450,13 +450,31 @@ def refund_rule(booking, by, reason, now=None):
     return "settling", None
 
 
+PICKED_UP_CANT_CANCEL = (
+    "Items on this booking have been picked up, so it can't be cancelled. "
+    'Check them in and choose "Booking cancelled" as the reason: the '
+    "booking is then marked cancelled and its invoice can be refunded."
+)
+
+
+def was_picked_up(booking):
+    """True once anything on the booking has gone out, even if it is back."""
+    from .models import BookingItemUnit
+
+    return booking.status in ("picked_up", "returned", "returned_incomplete") or (
+        BookingItemUnit.objects.filter(
+            booking_item__booking=booking, quantity_picked_up__gt=0
+        ).exists()
+    )
+
+
 @transaction.atomic
 def cancel(booking, by, reason, user=None):
     """Cancel a reserved or booked booking (owner or customer)."""
     if booking.status in ("request", "accepted", "expired") and by == "customer":
         return customer_says_no(booking, reason or "I no longer need this")
-    if booking.status in ("returned", "returned_incomplete", "picked_up"):
-        raise FlowError("Items have already gone out; this booking can't be cancelled.")
+    if was_picked_up(booking):
+        raise FlowError(PICKED_UP_CANT_CANCEL)
     if booking.status in ENDED:
         raise FlowError("This booking has already ended.")
     now = timezone.now()

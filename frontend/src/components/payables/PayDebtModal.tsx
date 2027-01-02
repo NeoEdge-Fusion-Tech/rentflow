@@ -5,6 +5,7 @@ import {
   AuthService,
   BankAccountService,
   PayablesService,
+  PROOF_MAX_BYTES,
 } from "../../api";
 import { usePermissions } from "../../context/usePermissions";
 import { AttachmentsModal } from "../AttachmentsPanel";
@@ -390,6 +391,7 @@ export function PayDebtModal({
             title="Payment receipt"
             subtitle={`${fmtMoney(sym, proofFor.amount)} · ${proofFor.date}`}
             target="repayment"
+            maxBytes={PROOF_MAX_BYTES}
             objectId={proofFor.repayment_id}
             kinds={[
               { value: "payment_receipt", label: "Transfer receipt" },

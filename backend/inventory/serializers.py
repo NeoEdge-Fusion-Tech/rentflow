@@ -978,12 +978,14 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "cancelled_by",
             "cancel_reason",
             "cancelled_at",
+            "return_reason",
             "refund_state",
             "refund_due",
             "settle_by",
             "cancellation_costs",
         ]
         read_only_fields = [
+            "return_reason",
             "source",
             "waiting_on",
             "respond_by",

@@ -347,7 +347,7 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         if not status_param and self.action == "list":
             qs = qs.exclude(status="cancelled")
         return qs.select_related(
-            "client", "organization", "currency", "bank_account"
+            "client", "organization", "currency", "bank_account", "booking"
         ).prefetch_related(
             "line_items",
             "recorded_payments__receipt",
@@ -530,6 +530,64 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         return Response(
             {
                 "message": f"{note.number} issued for {amount:,.2f}.",
+                "invoice": self.get_serializer(invoice).data,
+            },
+            status=201,
+        )
+
+    @action(detail=True, methods=["post"])
+    def refund(self, request, pk=None):
+        """POST {amount, reason?}: give money back on the invoice of a booking
+        that was cancelled after pickup (its items checked in with the reason
+        "cancelled"). Recorded as a credit note already marked refunded, so
+        it also comes off revenue."""
+        from decimal import Decimal, InvalidOperation
+
+        from .models import CreditNote
+
+        invoice = self.get_object()
+        booking = invoice.booking
+        if booking is None or booking.return_reason != "cancelled":
+            return Response(
+                {
+                    "error": "Refunds here are for bookings cancelled after "
+                    'pickup: check the items in with the reason "Booking '
+                    'cancelled" first.'
+                },
+                status=400,
+            )
+        room = invoice.refundable
+        if invoice.status == "cancelled" or room <= 0:
+            return Response(
+                {"error": "There's no money on this invoice left to refund."},
+                status=400,
+            )
+        try:
+            amount = Decimal(str(request.data.get("amount"))).quantize(Decimal("0.01"))
+        except (InvalidOperation, TypeError, ValueError):
+            return Response({"error": "Enter the amount to refund."}, status=400)
+        if amount <= 0 or amount > room:
+            return Response(
+                {"error": f"Refund between 0.01 and {room:,.2f}."}, status=400
+            )
+        reason = (request.data.get("reason") or "").strip() or (
+            booking.cancel_reason or "Booking cancelled after pickup"
+        )
+        note = CreditNote.objects.create(
+            invoice=invoice,
+            organization=invoice.organization,
+            amount=amount,
+            reason=f"Refund: {reason}"[:255],
+            refunded=True,
+            created_by=request.user,
+        )
+        booking.refund_state = "paid"
+        booking.refund_due = (booking.refund_due or 0) + amount
+        booking.save(update_fields=["refund_state", "refund_due"])
+        invoice = self.get_queryset().get(pk=invoice.pk)
+        return Response(
+            {
+                "message": f"Refund of {amount:,.2f} recorded ({note.number}).",
                 "invoice": self.get_serializer(invoice).data,
             },
             status=201,

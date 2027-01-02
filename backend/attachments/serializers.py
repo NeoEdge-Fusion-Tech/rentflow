@@ -28,11 +28,21 @@ class AttachmentSerializer(serializers.ModelSerializer):
             "mime_type",
             "size",
             "is_pdf",
+            "is_link",
             "uploaded_by_name",
             "created_at",
         ]
 
+    is_link = serializers.SerializerMethodField()
+
+    def get_is_link(self, obj):
+        return bool(obj.link)
+
     def get_url(self, obj):
+        if obj.link:
+            return obj.link
+        if not obj.file:
+            return None
         try:
             url = obj.file.url
         except Exception:
@@ -54,12 +64,16 @@ class AttachmentSerializer(serializers.ModelSerializer):
         )
 
 
-def validate_upload(f):
-    max_bytes = settings.ATTACHMENT_MAX_BYTES
+def _size(n):
+    return f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{n / 1024:.0f} KB"
+
+
+def validate_upload(f, max_bytes=None):
+    max_bytes = max_bytes or settings.ATTACHMENT_MAX_BYTES
     if f.size > max_bytes:
         raise serializers.ValidationError(
-            f"File is too large ({f.size / 1024 / 1024:.1f} MB). "
-            f"Maximum is {max_bytes / 1024 / 1024:.0f} MB."
+            f"File is too large ({_size(f.size)}). Maximum is {_size(max_bytes)}"
+            " a file. Add a link to it instead, or use a smaller file."
         )
     mime = (getattr(f, "content_type", "") or "").lower()
     if mime not in ALLOWED_MIME_TYPES:

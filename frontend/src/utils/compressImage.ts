@@ -27,6 +27,51 @@ const toBlob = (canvas: HTMLCanvasElement, type: string) =>
  * small images and formats the browser can't decode (e.g. HEIC on most
  * browsers) are returned unchanged.
  */
+/**
+ * Like compressImage, but keeps shrinking (smaller, then lower quality)
+ * until the photo fits under maxBytes. Returns the smallest it got; the
+ * caller checks the size (PDFs and unreadable formats come back as they are).
+ */
+export async function shrinkToFit(file: File, maxBytes: number): Promise<File> {
+  let out = await compressImage(file);
+  if (out.size <= maxBytes || !file.type.startsWith("image/")) return out;
+  let img: HTMLImageElement;
+  try {
+    img = await loadImage(file);
+  } catch {
+    return out;
+  }
+  const base = file.name.replace(/\.[^.]+$/, "") || "image";
+  for (const [side, quality] of [
+    [1400, 0.7],
+    [1200, 0.62],
+    [1000, 0.55],
+    [800, 0.5],
+    [640, 0.45],
+  ] as const) {
+    const scale = Math.min(1, side / Math.max(img.width, img.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(img.width * scale);
+    canvas.height = Math.round(img.height * scale);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return out;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/jpeg", quality),
+    );
+    if (blob && blob.size < out.size) {
+      out = new File([blob], `${base}.jpg`, {
+        type: "image/jpeg",
+        lastModified: Date.now(),
+      });
+    }
+    if (out.size <= maxBytes) break;
+  }
+  return out;
+}
+
 export async function compressImage(file: File): Promise<File> {
   if (!file.type.startsWith("image/") || file.size <= SKIP_BELOW_BYTES) {
     return file;

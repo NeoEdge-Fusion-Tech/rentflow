@@ -29,6 +29,7 @@ import { RevenueDisplay } from "../components/RevenueDisplay";
 import { UploadInvoiceModal } from "../components/UploadInvoiceModal";
 import { ActionMenu } from "../components/ActionMenu";
 import { CreditNoteModal } from "../components/CreditNoteModal";
+import { RefundModal } from "../components/RefundModal";
 import {
   DateFilterBar,
   DEFAULT_DATE_FILTER,
@@ -75,6 +76,7 @@ export function Invoices() {
   const defaultCurrencySymbol = localStorage.getItem("currencySymbol") || "$";
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [creditFor, setCreditFor] = useState<any | null>(null);
+  const [refundFor, setRefundFor] = useState<any | null>(null);
 
   useEffect(() => {
     AuthService.getMe()
@@ -93,7 +95,11 @@ export function Invoices() {
   const fetchInvoices = async (page = 1) => {
     try {
       setIsLoading(true);
-      const params: any = { page, ...dateFilterParams(dateFilter) };
+      const params: any = {
+        page,
+        page_size: itemsPerPage,
+        ...dateFilterParams(dateFilter),
+      };
       if (debouncedSearch) params.search = debouncedSearch;
       if (activeTab !== "All") {
         if (activeTab.toLowerCase() === "trash") {
@@ -114,7 +120,7 @@ export function Invoices() {
 
   useEffect(() => {
     fetchInvoices(currentPage);
-  }, [currentPage, debouncedSearch, activeTab, dateFilter]);
+  }, [currentPage, debouncedSearch, activeTab, dateFilter, itemsPerPage]);
 
   const handleCopyShareLink = async (invoice: any) => {
     if (!invoice?.share_token) {
@@ -256,10 +262,9 @@ export function Invoices() {
     });
   };
 
-  const displayedInvoices = invoices.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage,
-  );
+  // The server already sends just this page (page_size above), so it is
+  // shown as it comes. Slicing it again emptied every page after the first.
+  const displayedInvoices = invoices;
 
   return (
     <div className="space-y-6">
@@ -397,7 +402,14 @@ export function Invoices() {
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-violet-50 text-violet-700 border border-violet-100">
                           {Number(invoice.refund_due) > 0
                             ? "Refund due"
-                            : "Credited"}
+                            : Number(invoice.refunded) > 0
+                              ? "Refunded"
+                              : "Credited"}
+                        </span>
+                      )}
+                      {invoice.refund && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-50 text-amber-700 border border-amber-100">
+                          Cancelled after pickup
                         </span>
                       )}
                     </div>
@@ -556,6 +568,16 @@ export function Invoices() {
                             },
                           ]
                         : []),
+                      // A booking cancelled after pickup: give money back.
+                      ...(invoice.refund?.allowed
+                        ? [
+                            {
+                              label: "Process refund",
+                              icon: RotateCcw,
+                              onClick: () => setRefundFor(invoice),
+                            },
+                          ]
+                        : []),
                       // Paid (in part): money is taken off with a credit
                       // note, not by editing the invoice.
                       ...(Number(invoice.amount_paid) > 0 &&
@@ -614,6 +636,14 @@ export function Invoices() {
           ))
         )}
       </div>
+
+      {refundFor && (
+        <RefundModal
+          invoice={refundFor}
+          onClose={() => setRefundFor(null)}
+          onDone={() => fetchInvoices(currentPage)}
+        />
+      )}
 
       {creditFor && (
         <CreditNoteModal

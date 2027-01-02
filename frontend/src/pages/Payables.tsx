@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ListLoading, LoadFailed } from "../components/Loading";
 import { Check, CheckCircle2, HandCoins, PiggyBank, X } from "lucide-react";
-import { AuthService, PayablesService } from "@/src/api";
+import { AuthService, PayablesService, PROOF_MAX_BYTES } from "@/src/api";
 import { cn } from "@/src/utils";
 import { useNotification } from "../context/NotificationContext";
 import { AttachmentsModal } from "../components/AttachmentsPanel";
@@ -12,6 +12,7 @@ import { PayDebtModal } from "../components/payables/PayDebtModal";
 import {
   BalanceCards,
   DebtList,
+  ExpenseSource,
   Money,
   RepaymentList,
 } from "../components/payables/Ledger";
@@ -408,8 +409,8 @@ function ClaimsQueue({
                   </p>
                   <p className="text-[11px] text-[var(--text-muted)]">
                     {d.date}
-                    {d.event_name ? ` · ${d.event_name}` : " · General expense"}
                   </p>
+                  <ExpenseSource d={d} />
                 </div>
                 <p className="font-black text-[var(--text-main)] shrink-0">
                   <Money sym={sym} value={d.amount} />
@@ -668,6 +669,7 @@ function CreditorDrawer({
             proofFor.date
           }`}
           target="repayment"
+          maxBytes={PROOF_MAX_BYTES}
           objectId={proofFor.repayment_id}
           kinds={[
             { value: "payment_receipt", label: "Transfer receipt" },
@@ -696,6 +698,7 @@ function CreditorDrawer({
             receivedProof.date
           }`}
           target="money_received"
+          maxBytes={PROOF_MAX_BYTES}
           objectId={receivedProof.expense_id}
           kinds={[
             { value: "payment_receipt", label: "Transfer receipt" },

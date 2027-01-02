@@ -83,6 +83,11 @@ import {
 const extractErrorMessage = (e: any, defaultMsg = "An error occurred") =>
   apiErrorMessage(e, defaultMsg);
 
+// Anything on the booking has been picked up (even if back since).
+const wentOut = (b: any) =>
+  ["picked_up", "returned", "returned_incomplete"].includes(b?.status) ||
+  (b?.items || []).some((i: any) => Number(i.total_picked_up) > 0);
+
 export function Bookings() {
   const navigate = useNavigate();
   const { showNotification, showConfirm } = useNotification();
@@ -4401,11 +4406,17 @@ export function Bookings() {
                                 >
                                   Return Incomplete
                                 </option>
+                                {/* Once items have gone out, it ends
+                                    with a check in ("Booking cancelled"),
+                                    never by cancelling. */}
                                 <option
                                   value="cancelled"
                                   className="bg-[var(--bg-surface)]"
+                                  disabled={wentOut(selectedBooking)}
                                 >
-                                  Cancelled
+                                  {wentOut(selectedBooking)
+                                    ? "Cancelled (items went out: check them in instead)"
+                                    : "Cancelled"}
                                 </option>
                               </select>
                               <button
