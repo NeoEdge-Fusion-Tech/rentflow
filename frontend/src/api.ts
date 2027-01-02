@@ -859,6 +859,10 @@ export const SuperAdminService = {
   // Users
   getUsers: (params?: any) => api.get("/users/superadmin/users/", { params }),
   // Platform admins
+  setOrganizationPlan: (
+    id: number | string,
+    data: { plan: string; until?: string },
+  ) => api.post(`/users/superadmin/organizations/${id}/set_plan/`, data),
   getAdmins: () => api.get("/users/superadmin/admins/"),
   inviteAdmin: (data: {
     email: string;

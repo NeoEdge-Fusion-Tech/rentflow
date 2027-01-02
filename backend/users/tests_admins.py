@@ -111,3 +111,27 @@ class CustomerFilterTests(TestCase):
         self.assertEqual(emails(role="admin"), ["a@s.test"])
         self.assertEqual(emails(is_active=False), ["b@s.test"])
         self.assertEqual(emails(ordering="date_joined"), ["a@s.test", "b@s.test"])
+
+
+class SetPlanTests(TestCase):
+    def test_admin_puts_a_business_on_a_plan(self):
+        from users.models import SubscriptionPlan
+
+        SubscriptionPlan.objects.create(name="Pro", price=10, max_invoices_per_month=-1)
+        org = Organization.objects.create(name="Shop")
+        root = User.objects.create(
+            username="r", email="r@n.test", is_staff=True, is_superuser=True
+        )
+        api = APIClient()
+        api.force_authenticate(root)
+        url = f"/api/users/superadmin/organizations/{org.pk}/set_plan/"
+        res = api.post(url, {"plan": "pro", "until": "2099-01-31"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["subscription"]["plan_name"], "Pro")
+        org.refresh_from_db()
+        self.assertEqual(org.subscription.max_invoices_per_month, -1)
+        self.assertEqual(org.subscription.current_period_end.year, 2099)
+        self.assertEqual(api.post(url, {"plan": "Nope"}).status_code, 400)
+        self.assertEqual(
+            api.post(url, {"plan": "Pro", "until": "2000-01-01"}).status_code, 400
+        )

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { RevenueDisplay } from "../../components/RevenueDisplay";
 import { useNotification } from "../../context/NotificationContext";
 import { PlatformAnalytics } from "./PlatformAnalytics";
+import { ManageTierModal } from "./ManageTierModal";
 import { useParams, useNavigate } from "react-router-dom";
 import {
   Building2,
@@ -30,6 +31,7 @@ import {
 export function OrganizationDetail() {
   const { showNotification, showConfirm } = useNotification();
   const { id } = useParams<{ id: string }>();
+  const [tierOpen, setTierOpen] = useState(false);
   const navigate = useNavigate();
   const [org, setOrg] = useState<any>(null);
   const [users, setUsers] = useState<any[]>([]);
@@ -602,9 +604,23 @@ export function OrganizationDetail() {
             <p className="text-sm opacity-80 mb-4">
               Manage billing and tier levels for this organization.
             </p>
-            <button className="w-full py-2 px-4 bg-brand-accent/10 hover:bg-brand-accent/20 rounded-xl text-sm font-bold border border-brand-accent/20 transition-colors">
+            <button
+              type="button"
+              onClick={() => setTierOpen(true)}
+              className="w-full py-2 px-4 bg-brand-accent/10 hover:bg-brand-accent/20 rounded-xl text-sm font-bold border border-brand-accent/20 transition-colors"
+            >
               Manage Tier
             </button>
+            {tierOpen && (
+              <ManageTierModal
+                orgId={id as string}
+                orgName={org.name}
+                current={org.subscription?.plan_name}
+                currentEnd={org.subscription?.current_period_end}
+                onClose={() => setTierOpen(false)}
+                onSaved={fetchData}
+              />
+            )}
           </div>
         </div>
       </div>

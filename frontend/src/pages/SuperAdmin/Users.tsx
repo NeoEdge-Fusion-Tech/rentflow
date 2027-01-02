@@ -3,7 +3,7 @@ import {
   Users as UsersIcon,
   Search,
   Shield,
-  MoreVertical,
+  ExternalLink,
   Mail,
   Building2,
   Filter,
@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { SuperAdminService } from "../../api";
+import { useNotification } from "../../context/NotificationContext";
 
 interface UserData {
   id: number;
@@ -35,6 +36,34 @@ export function Users() {
   const [currentPage, setCurrentPage] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
   const itemsPerPage = 20;
+  const { showConfirm, showNotification } = useNotification();
+  const toggleActive = (user: UserData) => {
+    const off = user.is_active;
+    const name = `${user.first_name} ${user.last_name}`.trim() || user.email;
+    showConfirm({
+      title: `${off ? "Deactivate" : "Activate"} ${name}?`,
+      message: off
+        ? "They won't be able to sign in until you activate them again. Nothing they entered is deleted."
+        : "They'll be able to sign in again.",
+      confirmText: off ? "Deactivate" : "Activate",
+      type: off ? "danger" : "info",
+      onConfirm: async () => {
+        try {
+          await SuperAdminService.deactivateUser(user.id);
+          showNotification(
+            `${name} ${off ? "deactivated" : "activated"}.`,
+            "success",
+          );
+          fetchUsers(currentPage);
+        } catch (e: any) {
+          showNotification(
+            e.response?.data?.error || "Couldn't update them.",
+            "error",
+          );
+        }
+      },
+    });
+  };
   const [showFilters, setShowFilters] = useState(false);
   const [filters, setFilters] = useState({
     role: "",
@@ -507,6 +536,8 @@ export function Users() {
                       <div className="flex items-center justify-end gap-2">
                         {user.is_active ? (
                           <button
+                            type="button"
+                            onClick={() => toggleActive(user)}
                             className="p-2 text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10 rounded-lg transition-all"
                             title="Deactivate User"
                           >
@@ -514,15 +545,23 @@ export function Users() {
                           </button>
                         ) : (
                           <button
+                            type="button"
+                            onClick={() => toggleActive(user)}
                             className="p-2 text-emerald-500 hover:bg-emerald-500/10 rounded-lg transition-all"
                             title="Activate User"
                           >
                             <UserCheck className="w-4 h-4" />
                           </button>
                         )}
-                        <button className="p-2 text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)] rounded-lg transition-all">
-                          <MoreVertical className="w-4 h-4" />
-                        </button>
+                        {user.organization_id && (
+                          <Link
+                            to={`/superadmin/organizations/${user.organization_id}`}
+                            className="p-2 text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)] rounded-lg transition-all"
+                            title="Open their business (password, role and more)"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                          </Link>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -622,6 +661,8 @@ export function Users() {
                 <div className="flex items-center gap-2 pl-11 mt-3">
                   {user.is_active ? (
                     <button
+                      type="button"
+                      onClick={() => toggleActive(user)}
                       className="flex items-center gap-1.5 px-3 py-1.5 border border-[var(--border-soft)] text-rose-500 hover:bg-rose-500/10 rounded-lg transition-all text-xs font-medium"
                       title="Deactivate User"
                     >
@@ -630,6 +671,8 @@ export function Users() {
                     </button>
                   ) : (
                     <button
+                      type="button"
+                      onClick={() => toggleActive(user)}
                       className="flex items-center gap-1.5 px-3 py-1.5 border border-[var(--border-soft)] text-emerald-500 hover:bg-emerald-500/10 rounded-lg transition-all text-xs font-medium"
                       title="Activate User"
                     >
@@ -637,9 +680,15 @@ export function Users() {
                       Activate
                     </button>
                   )}
-                  <button className="p-2 text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-lg transition-all">
-                    <MoreVertical className="w-3.5 h-3.5" />
-                  </button>
+                  {user.organization_id && (
+                    <Link
+                      to={`/superadmin/organizations/${user.organization_id}`}
+                      className="p-2 text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-lg transition-all"
+                      title="Open their business"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </Link>
+                  )}
                 </div>
               </div>
             ))

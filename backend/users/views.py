@@ -1072,6 +1072,44 @@ class SuperAdminOrganizationViewSet(viewsets.ModelViewSet):
         )
         return qs
 
+    @action(detail=True, methods=["post"])
+    def set_plan(self, request, pk=None):
+        """POST {plan, until?}: put a business on a plan by hand (a deal, a
+        trial, a refund), without a payment. `until` (YYYY-MM-DD) is when
+        it ends; a free plan never ends."""
+        from datetime import date, datetime, time
+
+        from .models import Subscription, SubscriptionPlan
+
+        org = self.get_object()
+        plan = SubscriptionPlan.objects.filter(
+            name__iexact=(request.data.get("plan") or "").strip()
+        ).first()
+        if plan is None:
+            return Response({"error": "Choose a plan."}, status=400)
+        until = None
+        if request.data.get("until") and not plan.is_free:
+            try:
+                day = date.fromisoformat(request.data["until"])
+            except ValueError:
+                return Response({"error": "The end date isn't valid."}, status=400)
+            if day < timezone.localdate():
+                return Response({"error": "The end date is in the past."}, status=400)
+            until = datetime.combine(day, time(23, 59), tzinfo=org.tzinfo)
+        sub, _ = Subscription.objects.get_or_create(
+            organization=org, defaults={"plan_name": plan.name}
+        )
+        sub.plan_name = plan.name
+        sub.status = "active"
+        sub.max_invoices_per_month = plan.max_invoices_per_month
+        sub.current_period_end = until
+        sub.updated_by = request.user
+        sub.save()
+        org.subscription_plan = plan.name
+        org.save(update_fields=["subscription_plan"])
+        org = self.get_queryset().get(pk=org.pk)
+        return Response(self.get_serializer(org).data)
+
     def perform_destroy(self, instance):
         timestamp = timezone.now().strftime("%Y%m%d%H%M%S")
         instance.is_deleted = True

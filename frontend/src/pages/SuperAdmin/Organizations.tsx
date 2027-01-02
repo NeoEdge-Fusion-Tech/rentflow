@@ -5,7 +5,6 @@ import {
   Building2,
   Search,
   ExternalLink,
-  MoreVertical,
   TrendingUp,
   Calendar,
   Users,
@@ -515,9 +514,6 @@ export function Organizations() {
                           Manage
                           <ExternalLink className="w-3 h-3" />
                         </button>
-                        <button className="p-2 text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)] rounded-lg transition-all">
-                          <MoreVertical className="w-4 h-4" />
-                        </button>
                       </div>
                     </td>
                   </tr>
@@ -680,9 +676,6 @@ export function Organizations() {
                   >
                     Manage
                     <ExternalLink className="w-3 h-3" />
-                  </button>
-                  <button className="p-2 text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-lg transition-all">
-                    <MoreVertical className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
