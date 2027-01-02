@@ -858,6 +858,18 @@ export const SuperAdminService = {
 
   // Users
   getUsers: (params?: any) => api.get("/users/superadmin/users/", { params }),
+  // Platform admins
+  getAdmins: () => api.get("/users/superadmin/admins/"),
+  inviteAdmin: (data: {
+    email: string;
+    first_name: string;
+    last_name?: string;
+  }) => api.post("/users/superadmin/admins/invite/", data),
+  resendAdminInvite: (id: number) =>
+    api.post(`/users/superadmin/admins/${id}/resend/`),
+  pauseAdmin: (id: number) => api.post(`/users/superadmin/admins/${id}/pause/`),
+  removeAdmin: (id: number) =>
+    api.post(`/users/superadmin/admins/${id}/remove/`),
   getUser: (id: number | string) => api.get(`/users/superadmin/users/${id}/`),
   createUser: (data: any) => api.post("/users/superadmin/users/", data),
   updateUser: (id: number | string, data: any) =>

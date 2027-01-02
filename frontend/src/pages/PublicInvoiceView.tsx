@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { eventTypeLabel } from "../utils";
 import { useParams } from "react-router-dom";
 import axios from "axios";
 import {
@@ -257,6 +258,9 @@ export function PublicInvoiceView() {
                 )}
                 {formatDate(invoice.event_date) && (
                   <span>Event {formatDate(invoice.event_date)}</span>
+                )}
+                {invoice.event_type && (
+                  <span>For: {eventTypeLabel(invoice.event_type)}</span>
                 )}
               </div>
             </div>

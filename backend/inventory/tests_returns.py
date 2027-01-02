@@ -207,3 +207,41 @@ class DeleteBookingTests(KitTestCase):
         check = self.api.get(f"{url}delete-check/").json()
         self.assertTrue(check["allowed"], check)
         self.assertEqual(self.api.delete(url).status_code, 204)
+
+
+class EventTypeTests(KitTestCase):
+    def test_what_is_it_for_is_saved_on_edit(self):
+        unit = self.make_unit("CAM-9")
+        booking = self.book(unit).booking_item.booking
+        url = f"/api/inventory/bookings/{booking.pk}/"
+        res = self.api.patch(url, {"event_type": "party"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        booking.refresh_from_db()
+        self.assertEqual(booking.event_type, "party")
+
+    def test_invoice_carries_it_and_follows_changes(self):
+        from payment.models import Invoice
+        from payment.utils import generate_invoice_pdf
+
+        unit = self.make_unit("CAM-8")
+        booking = self.book(unit).booking_item.booking
+        inv = Invoice.objects.create(
+            organization=self.org,
+            booking=booking,
+            client=self.customer,
+            invoice_number="INV-ET-1",
+            status="issued",
+        )
+        url = f"/api/inventory/bookings/{booking.pk}/"
+        self.api.patch(url, {"event_type": "wedding"}, format="json")
+        inv.refresh_from_db()
+        self.assertEqual(inv.event_type, "wedding")
+        data = self.api.get(f"/api/payment/invoices/{inv.pk}/").json()
+        self.assertEqual(data["event_type"], "wedding")
+        self.assertTrue(generate_invoice_pdf(inv))
+        # An invoice given its own type keeps it.
+        inv.event_type = "corporate"
+        inv.save()
+        self.api.patch(url, {"event_type": "party"}, format="json")
+        inv.refresh_from_db()
+        self.assertEqual(inv.event_type, "corporate")

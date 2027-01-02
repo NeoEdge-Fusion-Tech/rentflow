@@ -74,6 +74,12 @@ class Organization(models.Model):
     deleted_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    # Where the business signed up from: the sign-up link's ?ref= (or
+    # utm_source), e.g. instagram, x, whatsapp; else the site that sent
+    # them; "direct" when neither is known. Set once, at sign-up.
+    signup_source = models.CharField(max_length=50, blank=True, default="")
+    signup_campaign = models.CharField(max_length=100, blank=True, default="")
+    signup_referrer = models.CharField(max_length=255, blank=True, default="")
     # Activity tracking (self-referential — set during create/update)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

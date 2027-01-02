@@ -17,7 +17,7 @@ import {
   Edit2,
   Search,
 } from "lucide-react";
-import { cn } from "@/src/utils";
+import { cn, EVENT_TYPE_OPTIONS } from "@/src/utils";
 import { useNotification } from "../context/NotificationContext";
 import {
   clearDraft,
@@ -76,6 +76,7 @@ export function InvoiceEditor() {
     issue_date: ocrData?.issue_date || new Date().toISOString().slice(0, 10),
     due_date: ocrData?.due_date || "",
     event_date: "",
+    event_type: "",
     status: "draft",
     currency: "" as number | string,
     bank_account: "" as number | string,
@@ -239,6 +240,7 @@ export function InvoiceEditor() {
         : inv.event_date
           ? new Date(inv.event_date).toISOString().slice(0, 10)
           : "",
+      event_type: inv.event_type || "",
       status: isDuplicate ? "draft" : inv.status || "draft",
       currency: inv.currency || "",
       bank_account: inv.bank_account || "",
@@ -277,6 +279,7 @@ export function InvoiceEditor() {
       discount_percentage: parseFloat(data.discount_percentage) || 0,
       title: data.title || prev.title,
       event_date: data.event_date || prev.event_date,
+      event_type: data.event_type || prev.event_type,
     }));
     if (data.line_items?.length) {
       setLineItems(
@@ -426,6 +429,7 @@ export function InvoiceEditor() {
     issue_date: formData.issue_date,
     due_date: formData.due_date || null,
     event_date: formData.event_date || null,
+    event_type: formData.event_type || "",
     status: statusOverride || formData.status,
     currency: formData.currency ? parseInt(String(formData.currency)) : null,
     bank_account: formData.show_bank_details
@@ -836,7 +840,24 @@ export function InvoiceEditor() {
                   className="w-full h-11 px-3 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl outline-none focus:border-brand-primary text-sm font-medium text-[var(--text-main)]"
                 />
               </div>
-              <div className="hidden sm:block"></div>
+              <div className="min-w-0">
+                <label className="block text-xs font-bold text-[var(--text-muted)] uppercase mb-2">
+                  Event / Job Type
+                </label>
+                <select
+                  value={formData.event_type || ""}
+                  onChange={(e) =>
+                    setFormData({ ...formData, event_type: e.target.value })
+                  }
+                  className="w-full h-11 px-3 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl outline-none focus:border-brand-primary text-sm font-medium text-[var(--text-main)]"
+                >
+                  {EVENT_TYPE_OPTIONS.map(([v, label]) => (
+                    <option key={v} value={v}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div>
                 <label className="block text-xs font-bold text-[var(--text-muted)] uppercase mb-2">
                   Issue Date

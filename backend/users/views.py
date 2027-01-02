@@ -117,7 +117,7 @@ class RegisterAPIView(APIView):
     permission_classes = []
 
     def post(self, request):
-        serializer = RegisterSerializer(data=request.data)
+        serializer = RegisterSerializer(data=request.data, context={"request": request})
         if serializer.is_valid():
             user = serializer.save()
             sent = send_verification_email(user)
@@ -1029,6 +1029,7 @@ class SuperAdminOrganizationViewSet(viewsets.ModelViewSet):
     filterset_fields = ["is_active"]
     search_fields = ["name"]
     ordering_fields = ["created_at", "name"]
+    ordering = ["-created_at"]
 
     def get_queryset(self):
         from django.db import models
@@ -1098,7 +1099,7 @@ class SuperAdminUserViewSet(viewsets.ModelViewSet):
         filters.SearchFilter,
         filters.OrderingFilter,
     ]
-    filterset_fields = ["organization", "role", "is_active"]
+    filterset_fields = ["organization", "role", "is_active", "is_superuser"]
     search_fields = ["username", "email", "first_name", "last_name"]
     ordering_fields = ["date_joined", "username"]
 

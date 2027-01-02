@@ -1008,7 +1008,6 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "note_for_org",
             "setup_date",
             "set_down_date",
-            "event_type",
             "address",
             "city",
             "country",

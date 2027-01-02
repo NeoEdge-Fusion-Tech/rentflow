@@ -71,10 +71,26 @@ const navItems = [
   { icon: CreditCard, label: "Billing & Plans", path: "/settings?tab=billing" },
 ];
 
-const superAdminItems = [
+type SuperAdminItem = {
+  icon: React.ElementType;
+  label: string;
+  path: string;
+  // Sub-pages listed under it.
+  children?: { label: string; path: string }[];
+};
+
+const superAdminItems: SuperAdminItem[] = [
   { icon: LayoutDashboard, label: "Global Dashboard", path: "/superadmin" },
   { icon: Users, label: "Organizations", path: "/superadmin/organizations" },
-  { icon: Users, label: "Internal Users", path: "/superadmin/users" },
+  {
+    icon: Users,
+    label: "Users",
+    path: "/superadmin/users",
+    children: [
+      { label: "Customers", path: "/superadmin/users" },
+      { label: "Admins", path: "/superadmin/admins" },
+    ],
+  },
   { icon: Calendar, label: "Global Bookings", path: "/superadmin/bookings" },
   { icon: FileText, label: "Global Invoices", path: "/superadmin/invoices" },
   {
@@ -294,25 +310,44 @@ export function Sidebar({
                   </div>
                 )}
                 {superAdminItems.map((item) => {
-                  const active = isSuperAdminItemActive(item.path);
+                  const active = item.children
+                    ? item.children.some((c) => isSuperAdminItemActive(c.path))
+                    : isSuperAdminItemActive(item.path);
                   return (
-                    <NavLink
-                      key={item.path}
-                      to={item.path}
-                      title={isCollapsed ? item.label : undefined}
-                      className={cn(
-                        "flex items-center px-3 py-2.5 rounded-xl text-sm font-medium transition-colors overflow-hidden",
-                        active
-                          ? "bg-brand-primary text-brand-accent shadow-lg shadow-brand-primary/20"
-                          : "text-[var(--text-muted)] hover:bg-[var(--bg-app)] hover:text-brand-primary",
-                        isCollapsed ? "justify-center" : "gap-3",
-                      )}
-                    >
-                      <item.icon className="w-5 h-5 shrink-0" />
-                      {!isCollapsed && (
-                        <span className="truncate">{item.label}</span>
-                      )}
-                    </NavLink>
+                    <React.Fragment key={item.path}>
+                      <NavLink
+                        key={item.path}
+                        to={item.path}
+                        title={isCollapsed ? item.label : undefined}
+                        className={cn(
+                          "flex items-center px-3 py-2.5 rounded-xl text-sm font-medium transition-colors overflow-hidden",
+                          active
+                            ? "bg-brand-primary text-brand-accent shadow-lg shadow-brand-primary/20"
+                            : "text-[var(--text-muted)] hover:bg-[var(--bg-app)] hover:text-brand-primary",
+                          isCollapsed ? "justify-center" : "gap-3",
+                        )}
+                      >
+                        <item.icon className="w-5 h-5 shrink-0" />
+                        {!isCollapsed && (
+                          <span className="truncate">{item.label}</span>
+                        )}
+                      </NavLink>
+                      {!isCollapsed &&
+                        item.children?.map((c) => (
+                          <NavLink
+                            key={c.path}
+                            to={c.path}
+                            className={cn(
+                              "flex items-center ml-8 pl-3 py-1.5 rounded-lg text-xs font-medium border-l-2 transition-colors",
+                              isSuperAdminItemActive(c.path)
+                                ? "border-brand-primary text-brand-primary font-bold"
+                                : "border-[var(--border-soft)] text-[var(--text-muted)] hover:text-brand-primary",
+                            )}
+                          >
+                            {c.label}
+                          </NavLink>
+                        ))}
+                    </React.Fragment>
                   );
                 })}
               </>

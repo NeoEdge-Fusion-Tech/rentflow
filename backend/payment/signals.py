@@ -41,6 +41,7 @@ def booking_invoice_defaults(booking):
         "show_bank_details": True,
         "title": booking.booking_title or "Invoice",
         "event_date": booking.pickup_date or booking.booking_date,
+        "event_type": booking.event_type or "",
         "discount_amount": booking.discount_amount or 0,
         "discount_percentage": booking.discount_percentage or 0,
         "total_amount": booking.total_amount,

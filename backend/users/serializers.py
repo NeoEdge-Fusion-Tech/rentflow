@@ -251,8 +251,16 @@ class OrganizationSerializer(TenantSerializerMixin, serializers.ModelSerializer)
             "total_invoices",
             "expenses",
             "financials_by_currency",
+            "signup_source",
+            "signup_campaign",
+            "signup_referrer",
         ]
-        read_only_fields = ["created_at"]
+        read_only_fields = [
+            "created_at",
+            "signup_source",
+            "signup_campaign",
+            "signup_referrer",
+        ]
 
     def get_company_logo(self, obj):
         """Return the full absolute URL for the logo (works with Cloudinary, S3, and local storage)."""
@@ -819,6 +827,17 @@ class RegisterSerializer(serializers.Serializer):
     email = serializers.EmailField()
     password = serializers.CharField(write_only=True, validators=[password_rule])
     currency_id = serializers.IntegerField(required=False, allow_null=True)
+    # Where they came from: the sign-up link's ?ref= / utm_source and
+    # utm_campaign, and the page that sent them (see signup_source).
+    signup_source = serializers.CharField(
+        required=False, allow_blank=True, max_length=100
+    )
+    signup_campaign = serializers.CharField(
+        required=False, allow_blank=True, max_length=200
+    )
+    signup_referrer = serializers.CharField(
+        required=False, allow_blank=True, max_length=500
+    )
 
     def validate_email(self, value):
         if User.objects.filter(email=value).exists():
@@ -834,8 +853,21 @@ class RegisterSerializer(serializers.Serializer):
                     currency_obj = Currency.objects.get(id=currency_id)
                 except Currency.DoesNotExist:
                     pass
+            from . import signup_source as src
+
+            referrer = validated_data.get("signup_referrer", "")
+            request = self.context.get("request")
+            own_host = request.get_host().split(":")[0] if request else ""
             organization = Organization.objects.create(
-                name=validated_data["company_name"], currency=currency_obj
+                name=validated_data["company_name"],
+                currency=currency_obj,
+                signup_source=src.clean(
+                    validated_data.get("signup_source"), referrer, own_host
+                ),
+                signup_campaign=(validated_data.get("signup_campaign") or "").strip()[
+                    :100
+                ],
+                signup_referrer=src.referrer_host(referrer),
             )
 
             names = validated_data["full_name"].split(" ", 1)

@@ -718,6 +718,7 @@ class InvoiceViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 "discount_amount": booking.discount_amount,
                 "discount_percentage": booking.discount_percentage,
                 "title": booking.booking_title,
+                "event_type": booking.event_type or "",
                 "event_date": (
                     booking.pickup_date.date().isoformat()
                     if booking.pickup_date

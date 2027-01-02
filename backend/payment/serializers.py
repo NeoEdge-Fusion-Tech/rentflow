@@ -216,6 +216,7 @@ class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "issue_date",
             "due_date",
             "event_date",
+            "event_type",
             "status",
             "currency",
             "currency_symbol",

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { signupSourceFields } from "../utils/signupSource";
 import { firstError, passwordProblem } from "../components/PasswordField";
 import { useNavigate } from "react-router-dom";
 import { Eye, EyeOff } from "lucide-react";
@@ -38,7 +39,10 @@ export function Register() {
     setLoading(true);
     setError("");
     try {
-      const res = await AuthService.register(formData);
+      const res = await AuthService.register({
+        ...formData,
+        ...signupSourceFields(),
+      });
       const failed = res?.data?.code_sent === false;
       navigate(
         `/verify-email?email=${encodeURIComponent(formData.email)}${

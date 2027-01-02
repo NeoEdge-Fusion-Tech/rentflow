@@ -44,6 +44,7 @@ import { BookingValidation } from "./pages/Validation/BookingValidation";
 import { Organizations } from "./pages/SuperAdmin/Organizations";
 import { OrganizationDetail } from "./pages/SuperAdmin/OrganizationDetail";
 import { Users as SuperAdminUsers } from "./pages/SuperAdmin/Users";
+import { Admins as SuperAdminAdmins } from "./pages/SuperAdmin/Admins";
 import { Currencies } from "./pages/SuperAdmin/Currencies";
 import { MarketplaceTags } from "./pages/SuperAdmin/MarketplaceTags";
 import { SubscriptionBanner } from "./components/SubscriptionBanner";
@@ -631,6 +632,10 @@ function AppLayout() {
                   element={<OrganizationDetail />}
                 />
                 <Route path="/superadmin/users" element={<SuperAdminUsers />} />
+                <Route
+                  path="/superadmin/admins"
+                  element={<SuperAdminAdmins />}
+                />
                 <Route path="/superadmin/currencies" element={<Currencies />} />
                 <Route
                   path="/superadmin/marketplace-tags"

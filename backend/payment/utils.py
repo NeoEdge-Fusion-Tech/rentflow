@@ -381,6 +381,20 @@ def _build_billed_to_box(
     return billed_to
 
 
+# The same list as the booking form's "What is it for?".
+EVENT_TYPE_LABELS = {
+    "corporate": "Corporate event",
+    "wedding": "Wedding",
+    "party": "Party / social gathering",
+    "festival": "Festival / concert",
+    "other": "Other",
+}
+
+
+def event_type_label(value):
+    return EVENT_TYPE_LABELS.get(value, value)
+
+
 def generate_invoice_pdf(invoice):
     """
     Generates a branded PDF for an invoice, using the invoice's own line
@@ -468,6 +482,16 @@ def generate_invoice_pdf(invoice):
             [
                 Paragraph("Due Date", meta_label_style),
                 Paragraph(invoice.due_date.strftime("%b %d, %Y"), meta_val_style),
+            ]
+        )
+    if invoice.event_type:
+        left_meta.append(
+            [
+                Paragraph("For", meta_label_style),
+                Paragraph(
+                    html.escape(event_type_label(invoice.event_type)),
+                    meta_val_style,
+                ),
             ]
         )
     status_color = "#16a34a" if invoice.status == "paid" else "#2563eb"

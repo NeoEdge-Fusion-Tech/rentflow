@@ -12,6 +12,7 @@ import {
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
+import { Link } from "react-router-dom";
 import { SuperAdminService } from "../../api";
 
 interface UserData {
@@ -38,7 +39,8 @@ export function Users() {
   const fetchUsers = async (page = 1) => {
     try {
       setIsLoading(true);
-      const params: any = { page };
+      // Business users only; platform admins have their own page.
+      const params: any = { page, is_superuser: false };
       if (searchQuery) params.search = searchQuery;
       const res = await SuperAdminService.getUsers(params);
       setUsers(res.data.results || res.data);
@@ -49,6 +51,26 @@ export function Users() {
       setIsLoading(false);
     }
   };
+
+  // Counts across every page, not just the one shown.
+  const [counts, setCounts] = useState({ active: 0, admins: 0 });
+  useEffect(() => {
+    Promise.all([
+      SuperAdminService.getUsers({
+        is_superuser: false,
+        is_active: true,
+        page_size: 1,
+      }),
+      SuperAdminService.getAdmins(),
+    ])
+      .then(([active, admins]) =>
+        setCounts({
+          active: active.data.count ?? (active.data.results || []).length,
+          admins: (admins.data.results || admins.data).length,
+        }),
+      )
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     fetchUsers(currentPage);
@@ -61,10 +83,11 @@ export function Users() {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[var(--text-main)]">
-            Internal Users
+            Customers
           </h1>
           <p className="text-[var(--text-muted)]">
-            Manage all users across the entire platform.
+            Everyone who uses NeoOps for their business: owners and their team.
+            Platform admins are under Users → Admins.
           </p>
         </div>
       </div>
@@ -78,10 +101,10 @@ export function Users() {
             </div>
             <div>
               <p className="text-sm font-medium text-[var(--text-muted)]">
-                Total Users
+                Total Customers
               </p>
               <h3 className="text-2xl font-bold text-[var(--text-main)]">
-                {users.length}
+                {totalCount}
               </h3>
             </div>
           </div>
@@ -93,10 +116,12 @@ export function Users() {
             </div>
             <div>
               <p className="text-sm font-medium text-[var(--text-muted)]">
-                Super Admins
+                Platform Admins
               </p>
               <h3 className="text-2xl font-bold text-[var(--text-main)]">
-                {users.filter((u) => u.is_superuser).length}
+                <Link to="/superadmin/admins" className="hover:underline">
+                  {counts.admins}
+                </Link>
               </h3>
             </div>
           </div>
@@ -111,7 +136,7 @@ export function Users() {
                 Active Accounts
               </p>
               <h3 className="text-2xl font-bold text-[var(--text-main)]">
-                {users.filter((u) => u.is_active).length}
+                {counts.active}
               </h3>
             </div>
           </div>

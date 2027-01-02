@@ -5,6 +5,9 @@ import { NotificationProvider } from "./context/NotificationContext.tsx";
 import { VisibilityProvider } from "./context/VisibilityContext.tsx";
 import App from "./App.tsx";
 import "./index.css";
+import { captureSignupSource } from "./utils/signupSource";
+
+captureSignupSource();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

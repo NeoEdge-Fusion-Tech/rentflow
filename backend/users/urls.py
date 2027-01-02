@@ -1,5 +1,6 @@
 from .superadmin_analytics import SuperAdminAnalyticsAPIView
 from django.urls import path, include
+from .admins import SuperAdminAdminViewSet
 from rest_framework.routers import DefaultRouter
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from .views import (
@@ -61,6 +62,9 @@ router.register(
     basename="superadmin-organizations",
 )
 router.register(r"superadmin/users", SuperAdminUserViewSet, basename="superadmin-users")
+router.register(
+    r"superadmin/admins", SuperAdminAdminViewSet, basename="superadmin-admins"
+)
 
 
 class CustomTokenRefreshView(TokenRefreshView):

@@ -207,6 +207,8 @@ class Invoice(models.Model):
     event_date = models.DateTimeField(
         null=True, blank=True, help_text="The date of the event/job"
     )
+    # What the job is for (corporate, wedding, party...), as on bookings.
+    event_type = models.CharField(max_length=100, blank=True, default="")
     title = models.CharField(max_length=255, blank=True, null=True, default="Invoice")
     status_choices = [
         ("draft", "Draft"),

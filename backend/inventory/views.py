@@ -605,6 +605,7 @@ class BookingViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         before = serializer.instance.status
         wants = serializer.validated_data.get("status")
         booking = serializer.instance
+        type_before = booking.event_type or ""
         # A fully paid invoice is locked (issue 70): its booking's discount
         # can't change it any more.
         changes_discount = any(
@@ -670,6 +671,13 @@ class BookingViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         if wants == "cancelled" and before != "cancelled":
             store_flow.close_unpaid_invoice(serializer.instance)
         store_flow.check_terms_changed(serializer.instance)
+        # Its invoices follow a change to what the booking is for, unless
+        # an invoice was given its own.
+        type_now = serializer.instance.event_type or ""
+        if type_now != type_before:
+            serializer.instance.invoices.filter(
+                event_type__in=[type_before, ""]
+            ).update(event_type=type_now)
 
     def list(self, request, *args, **kwargs):
         from . import store_flow

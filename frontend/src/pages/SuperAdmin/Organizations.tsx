@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { RevenueDisplay } from "../../components/RevenueDisplay";
 import { useNavigate } from "react-router-dom";
 import {
@@ -14,6 +14,10 @@ import {
   FileText,
 } from "lucide-react";
 import { SuperAdminService } from "../../api";
+import { SignupInsights, sourceLabel } from "./SignupInsights";
+
+type Joined = "all" | "today" | "7" | "30" | "90" | "year" | "custom";
+type Sort = "newest" | "oldest" | "name" | "bookings" | "invoices";
 
 interface OrgStats {
   id: number;
@@ -29,6 +33,13 @@ export function Organizations() {
   const [orgs, setOrgs] = useState<OrgStats[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
+  const [showFilters, setShowFilters] = useState(false);
+  const [sort, setSort] = useState<Sort>("newest");
+  const [joined, setJoined] = useState<Joined>("all");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [source, setSource] = useState("");
+  const [plan, setPlan] = useState("");
   const currencySymbol = localStorage.getItem("currencySymbol") || "$";
 
   useEffect(() => {
@@ -57,9 +68,59 @@ export function Organizations() {
     return `${isNegative ? "-" : ""}${symbol}${formattedAmount}`;
   };
 
-  const filteredOrgs = orgs.filter((org) =>
-    org.name.toLowerCase().includes(searchQuery.toLowerCase()),
+  const planOf = (o: any) => o.subscription?.plan_name || "Free";
+  const sources = useMemo(
+    () => [...new Set(orgs.map((o: any) => o.signup_source || ""))].sort(),
+    [orgs],
   );
+  const plans = useMemo(() => [...new Set(orgs.map(planOf))].sort(), [orgs]);
+
+  const filteredOrgs = useMemo(() => {
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const since: Record<string, number> = {
+      today: today.getTime(),
+      "7": today.getTime() - 6 * 864e5,
+      "30": today.getTime() - 29 * 864e5,
+      "90": today.getTime() - 89 * 864e5,
+      year: new Date(now.getFullYear(), 0, 1).getTime(),
+    };
+    const q = searchQuery.toLowerCase();
+    const list = orgs.filter((org: any) => {
+      if (!org.name.toLowerCase().includes(q)) return false;
+      const t = new Date(org.created_at).getTime();
+      if (joined === "custom") {
+        if (from && t < new Date(`${from}T00:00:00`).getTime()) return false;
+        if (to && t >= new Date(`${to}T00:00:00`).getTime() + 864e5)
+          return false;
+      } else if (joined !== "all" && t < since[joined]) return false;
+      if (source && (org.signup_source || "") !== source.replace(/^-$/, ""))
+        return false;
+      if (plan && planOf(org) !== plan) return false;
+      return true;
+    });
+    const by: Record<Sort, (a: any, b: any) => number> = {
+      newest: (a, b) => +new Date(b.created_at) - +new Date(a.created_at),
+      oldest: (a, b) => +new Date(a.created_at) - +new Date(b.created_at),
+      name: (a, b) => a.name.localeCompare(b.name),
+      bookings: (a, b) => (b.total_bookings || 0) - (a.total_bookings || 0),
+      invoices: (a, b) => (b.total_invoices || 0) - (a.total_invoices || 0),
+    };
+    return [...list].sort(by[sort]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orgs, searchQuery, joined, from, to, source, plan, sort]);
+
+  const activeFilters =
+    (joined !== "all" ? 1 : 0) + (source ? 1 : 0) + (plan ? 1 : 0);
+  const clearFilters = () => {
+    setJoined("all");
+    setFrom("");
+    setTo("");
+    setSource("");
+    setPlan("");
+  };
+  const field =
+    "h-9 px-2.5 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-app)] text-xs font-medium text-[var(--text-main)] outline-none focus:border-brand-primary";
 
   return (
     <div className="space-y-6">
@@ -122,12 +183,16 @@ export function Organizations() {
                 Active Status
               </p>
               <h3 className="text-2xl font-bold text-[var(--text-main)]">
-                {orgs.length}
+                {orgs.filter((o: any) => o.is_active !== false).length}
               </h3>
             </div>
           </div>
         </div>
       </div>
+
+      {!isLoading && (
+        <SignupInsights orgs={orgs as any} shown={filteredOrgs as any} />
+      )}
 
       {/* Organizations Table */}
       <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-soft)] shadow-sm overflow-hidden">
@@ -143,11 +208,113 @@ export function Organizations() {
             />
           </div>
           <div className="flex items-center gap-2">
-            <button className="p-2 text-[var(--text-muted)] hover:bg-[var(--bg-app)] rounded-xl transition-colors border border-[var(--border-soft)]">
+            <select
+              value={sort}
+              onChange={(e) => setSort(e.target.value as Sort)}
+              className={field}
+              aria-label="Sort"
+            >
+              <option value="newest">Newest first</option>
+              <option value="oldest">Oldest first</option>
+              <option value="name">Name A–Z</option>
+              <option value="bookings">Most bookings</option>
+              <option value="invoices">Most invoices</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => setShowFilters((v) => !v)}
+              aria-label="Filters"
+              className={`relative p-2 rounded-xl transition-colors border ${
+                showFilters || activeFilters
+                  ? "border-brand-primary text-brand-primary"
+                  : "border-[var(--border-soft)] text-[var(--text-muted)] hover:bg-[var(--bg-app)]"
+              }`}
+            >
               <Filter className="w-4 h-4" />
+              {activeFilters > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-brand-primary text-white text-[10px] font-bold flex items-center justify-center">
+                  {activeFilters}
+                </span>
+              )}
             </button>
           </div>
         </div>
+        {showFilters && (
+          <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex flex-wrap items-center gap-2">
+            <select
+              value={joined}
+              onChange={(e) => setJoined(e.target.value as Joined)}
+              className={field}
+              aria-label="Joined"
+            >
+              <option value="all">Joined: any time</option>
+              <option value="today">Joined today</option>
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="90">Last 90 days</option>
+              <option value="year">This year</option>
+              <option value="custom">Between dates…</option>
+            </select>
+            {joined === "custom" && (
+              <>
+                <input
+                  type="date"
+                  value={from}
+                  onChange={(e) => setFrom(e.target.value)}
+                  className={field}
+                  aria-label="Joined from"
+                />
+                <span className="text-xs text-[var(--text-muted)]">to</span>
+                <input
+                  type="date"
+                  value={to}
+                  min={from}
+                  onChange={(e) => setTo(e.target.value)}
+                  className={field}
+                  aria-label="Joined to"
+                />
+              </>
+            )}
+            <select
+              value={source}
+              onChange={(e) => setSource(e.target.value)}
+              className={field}
+              aria-label="Source"
+            >
+              <option value="">Source: all</option>
+              {sources.map((s) => (
+                <option key={s || "-"} value={s || "-"}>
+                  {sourceLabel(s)}
+                </option>
+              ))}
+            </select>
+            <select
+              value={plan}
+              onChange={(e) => setPlan(e.target.value)}
+              className={field}
+              aria-label="Plan"
+            >
+              <option value="">Plan: all</option>
+              {plans.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
+            <span className="text-xs text-[var(--text-muted)]">
+              {filteredOrgs.length} of {orgs.length}
+            </span>
+            {activeFilters > 0 && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="text-xs font-bold text-brand-primary"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left">
@@ -333,6 +500,9 @@ export function Organizations() {
                       <p className="text-sm text-[var(--text-muted)]">
                         {new Date(org.created_at).toLocaleDateString()}
                       </p>
+                      <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                        via {sourceLabel(org.signup_source)}
+                      </p>
                     </td>
                     <td className="px-6 py-4 text-right">
                       <div className="flex items-center justify-end gap-2">
@@ -416,7 +586,8 @@ export function Organizations() {
                     {org.total_invoices || 0} Invoices
                   </span>
                   <span>
-                    Joined {new Date(org.created_at).toLocaleDateString()}
+                    Joined {new Date(org.created_at).toLocaleDateString()} · via{" "}
+                    {sourceLabel(org.signup_source)}
                   </span>
                 </div>
                 <div className="pl-11 mb-3 flex flex-wrap gap-3">
