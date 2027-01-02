@@ -10,14 +10,20 @@ class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
-        return Notification.objects.filter(user=self.request.user)
+        qs = Notification.objects.filter(user=self.request.user)
+        # A platform admin's bell is for the platform, not a business's
+        # invoices or bookings (older alerts may have reached them).
+        if self.request.user.is_superuser:
+            qs = qs.filter(organization__isnull=True)
+        return qs
 
     def list(self, request, *args, **kwargs):
         # Late items and overdue invoices land in the bell (issue 78).
         from .alerts import maybe_send_due_alerts
 
         try:
-            maybe_send_due_alerts(getattr(request.user, "organization", None))
+            if not request.user.is_superuser:
+                maybe_send_due_alerts(getattr(request.user, "organization", None))
         except Exception:
             pass
         return super().list(request, *args, **kwargs)

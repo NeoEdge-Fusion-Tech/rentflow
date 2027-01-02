@@ -22,9 +22,15 @@ from .models import Notification
 def _people(org, module):
     from users.permissions import user_can
 
-    users = [u for u in org.users.filter(is_active=True) if user_can(u, module)]
-    if org.created_by_id and org.created_by not in users and org.created_by.is_active:
-        users.append(org.created_by)
+    # Platform admins get no business's alerts, even one they belong to.
+    users = [
+        u
+        for u in org.users.filter(is_active=True, is_superuser=False)
+        if user_can(u, module)
+    ]
+    owner = org.created_by
+    if owner and owner not in users and owner.is_active and not owner.is_superuser:
+        users.append(owner)
     return users
 
 
