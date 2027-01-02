@@ -74,3 +74,40 @@ class AdminManagementTests(TestCase):
         api = APIClient()
         api.force_authenticate(owner)
         self.assertEqual(api.get(self.url).status_code, 403)
+
+
+class CustomerFilterTests(TestCase):
+    def test_filters_by_join_date_role_and_status(self):
+        from datetime import datetime, timezone as tz
+
+        org = Organization.objects.create(name="Shop")
+        old = User.objects.create(
+            username="a", email="a@s.test", organization=org, role="admin"
+        )
+        User.objects.filter(pk=old.pk).update(
+            date_joined=datetime(2026, 1, 5, 12, tzinfo=tz.utc)
+        )
+        User.objects.create(
+            username="b",
+            email="b@s.test",
+            organization=org,
+            role="staff",
+            is_active=False,
+        )
+        root = User.objects.create(
+            username="r", email="r@n.test", is_staff=True, is_superuser=True
+        )
+        api = APIClient()
+        api.force_authenticate(root)
+        url = "/api/users/superadmin/users/"
+
+        def emails(**q):
+            data = api.get(url, {"is_superuser": False, **q}).json()
+            return [u["email"] for u in data["results"]]
+
+        self.assertEqual(emails(), ["b@s.test", "a@s.test"])  # newest first
+        self.assertEqual(emails(joined_before="2026-01-05"), ["a@s.test"])
+        self.assertEqual(emails(joined_after="2026-02-01"), ["b@s.test"])
+        self.assertEqual(emails(role="admin"), ["a@s.test"])
+        self.assertEqual(emails(is_active=False), ["b@s.test"])
+        self.assertEqual(emails(ordering="date_joined"), ["a@s.test", "b@s.test"])

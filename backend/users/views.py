@@ -1099,9 +1099,35 @@ class SuperAdminUserViewSet(viewsets.ModelViewSet):
         filters.SearchFilter,
         filters.OrderingFilter,
     ]
-    filterset_fields = ["organization", "role", "is_active", "is_superuser"]
+    filterset_fields = [
+        "organization",
+        "role",
+        "is_active",
+        "is_superuser",
+        "email_verified",
+    ]
     search_fields = ["username", "email", "first_name", "last_name"]
-    ordering_fields = ["date_joined", "username"]
+    ordering_fields = ["date_joined", "username", "first_name", "last_login"]
+    ordering = ["-date_joined"]
+
+    def get_queryset(self):
+        """Also ?joined_after=&joined_before= (YYYY-MM-DD, both days
+        included)."""
+        from datetime import date, timedelta
+
+        qs = super().get_queryset()
+        p = self.request.query_params
+        try:
+            if p.get("joined_after"):
+                qs = qs.filter(
+                    date_joined__date__gte=date.fromisoformat(p["joined_after"])
+                )
+            if p.get("joined_before"):
+                end = date.fromisoformat(p["joined_before"]) + timedelta(days=1)
+                qs = qs.filter(date_joined__date__lt=end)
+        except ValueError:
+            pass
+        return qs
 
     @action(detail=True, methods=["post"])
     def set_password(self, request, pk=None):

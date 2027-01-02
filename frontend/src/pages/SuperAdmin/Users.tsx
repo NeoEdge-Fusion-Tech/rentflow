@@ -35,13 +35,74 @@ export function Users() {
   const [currentPage, setCurrentPage] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
   const itemsPerPage = 20;
+  const [showFilters, setShowFilters] = useState(false);
+  const [filters, setFilters] = useState({
+    role: "",
+    status: "",
+    verified: "",
+    joined: "",
+    from: "",
+    to: "",
+    organization: "",
+    ordering: "-date_joined",
+  });
+  const [orgs, setOrgs] = useState<{ id: number; name: string }[]>([]);
+  useEffect(() => {
+    SuperAdminService.getOrganizations()
+      .then((res) =>
+        setOrgs(
+          (res.data.results || res.data)
+            .map((o: any) => ({ id: o.id, name: o.name }))
+            .sort((a: any, b: any) => a.name.localeCompare(b.name)),
+        ),
+      )
+      .catch(() => {});
+  }, []);
+  const setFilter = (k: keyof typeof filters, v: string) => {
+    setFilters((f) => ({ ...f, [k]: v }));
+    setCurrentPage(1);
+  };
+  const activeFilters = [
+    "role",
+    "status",
+    "verified",
+    "joined",
+    "organization",
+  ].filter((k) => (filters as any)[k]).length;
+
+  // The join-date choice as the dates the server filters on.
+  const joinedRange = () => {
+    const iso = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+        d.getDate(),
+      ).padStart(2, "0")}`;
+    const now = new Date();
+    if (filters.joined === "custom")
+      return { joined_after: filters.from, joined_before: filters.to };
+    if (filters.joined === "year")
+      return { joined_after: `${now.getFullYear()}-01-01` };
+    const days = Number(filters.joined);
+    if (!days) return {};
+    const from = new Date(now);
+    from.setDate(now.getDate() - (days - 1));
+    return { joined_after: iso(from) };
+  };
 
   const fetchUsers = async (page = 1) => {
     try {
       setIsLoading(true);
       // Business users only; platform admins have their own page.
-      const params: any = { page, is_superuser: false };
+      const params: any = {
+        page,
+        is_superuser: false,
+        ordering: filters.ordering,
+      };
       if (searchQuery) params.search = searchQuery;
+      if (filters.role) params.role = filters.role;
+      if (filters.status) params.is_active = filters.status === "active";
+      if (filters.verified) params.email_verified = filters.verified === "yes";
+      if (filters.organization) params.organization = filters.organization;
+      for (const [k, v] of Object.entries(joinedRange())) if (v) params[k] = v;
       const res = await SuperAdminService.getUsers(params);
       setUsers(res.data.results || res.data);
       setTotalCount(res.data.count || (res.data.results || res.data).length);
@@ -74,7 +135,8 @@ export function Users() {
 
   useEffect(() => {
     fetchUsers(currentPage);
-  }, [currentPage, searchQuery]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentPage, searchQuery, filters]);
 
   // Backend handles search, no need to filter on frontend
 
@@ -160,11 +222,157 @@ export function Users() {
             />
           </div>
           <div className="flex items-center gap-2">
-            <button className="p-2 text-[var(--text-muted)] hover:bg-[var(--bg-app)] rounded-xl transition-colors border border-[var(--border-soft)]">
+            <select
+              value={filters.ordering}
+              onChange={(e) => setFilter("ordering", e.target.value)}
+              className={
+                "h-9 px-2.5 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-app)] text-xs font-medium text-[var(--text-main)] outline-none focus:border-brand-primary"
+              }
+              aria-label="Sort"
+            >
+              <option value="-date_joined">Newest first</option>
+              <option value="date_joined">Oldest first</option>
+              <option value="first_name">Name A–Z</option>
+              <option value="-last_login">Recently signed in</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => setShowFilters((v) => !v)}
+              aria-label="Filters"
+              className={`relative p-2 rounded-xl transition-colors border ${
+                showFilters || activeFilters
+                  ? "border-brand-primary text-brand-primary"
+                  : "border-[var(--border-soft)] text-[var(--text-muted)] hover:bg-[var(--bg-app)]"
+              }`}
+            >
               <Filter className="w-4 h-4" />
+              {activeFilters > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-brand-primary text-white text-[10px] font-bold flex items-center justify-center">
+                  {activeFilters}
+                </span>
+              )}
             </button>
           </div>
         </div>
+        {showFilters && (
+          <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex flex-wrap items-center gap-2">
+            <select
+              value={filters.role}
+              onChange={(e) => setFilter("role", e.target.value)}
+              className={
+                "h-9 px-2.5 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-app)] text-xs font-medium text-[var(--text-main)] outline-none focus:border-brand-primary"
+              }
+              aria-label="Role"
+            >
+              <option value="">Role: all</option>
+              <option value="admin">Admin (owner)</option>
+              <option value="staff">Staff</option>
+              <option value="validator">Validator</option>
+              <option value="customer">Customer</option>
+            </select>
+            <select
+              value={filters.status}
+              onChange={(e) => setFilter("status", e.target.value)}
+              className={
+                "h-9 px-2.5 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-app)] text-xs font-medium text-[var(--text-main)] outline-none focus:border-brand-primary"
+              }
+              aria-label="Status"
+            >
+              <option value="">Status: all</option>
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </select>
+            <select
+              value={filters.verified}
+              onChange={(e) => setFilter("verified", e.target.value)}
+              className={
+                "h-9 px-2.5 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-app)] text-xs font-medium text-[var(--text-main)] outline-none focus:border-brand-primary"
+              }
+              aria-label="Email verified"
+            >
+              <option value="">Email: all</option>
+              <option value="yes">Verified</option>
+              <option value="no">Not verified</option>
+            </select>
+            <select
+              value={filters.joined}
+              onChange={(e) => setFilter("joined", e.target.value)}
+              className={
+                "h-9 px-2.5 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-app)] text-xs font-medium text-[var(--text-main)] outline-none focus:border-brand-primary"
+              }
+              aria-label="Joined"
+            >
+              <option value="">Joined: any time</option>
+              <option value="1">Today</option>
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="90">Last 90 days</option>
+              <option value="year">This year</option>
+              <option value="custom">Between dates…</option>
+            </select>
+            {filters.joined === "custom" && (
+              <>
+                <input
+                  type="date"
+                  value={filters.from}
+                  onChange={(e) => setFilter("from", e.target.value)}
+                  className={
+                    "h-9 px-2.5 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-app)] text-xs font-medium text-[var(--text-main)] outline-none focus:border-brand-primary"
+                  }
+                  aria-label="Joined from"
+                />
+                <span className="text-xs text-[var(--text-muted)]">to</span>
+                <input
+                  type="date"
+                  value={filters.to}
+                  min={filters.from}
+                  onChange={(e) => setFilter("to", e.target.value)}
+                  className={
+                    "h-9 px-2.5 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-app)] text-xs font-medium text-[var(--text-main)] outline-none focus:border-brand-primary"
+                  }
+                  aria-label="Joined to"
+                />
+              </>
+            )}
+            <select
+              value={filters.organization}
+              onChange={(e) => setFilter("organization", e.target.value)}
+              className={`${"h-9 px-2.5 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-app)] text-xs font-medium text-[var(--text-main)] outline-none focus:border-brand-primary"} max-w-[14rem]`}
+              aria-label="Organization"
+            >
+              <option value="">Business: all</option>
+              {orgs.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name}
+                </option>
+              ))}
+            </select>
+            <span className="text-xs text-[var(--text-muted)]">
+              {totalCount} found
+            </span>
+            {activeFilters > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFilters((f) => ({
+                    ...f,
+                    role: "",
+                    status: "",
+                    verified: "",
+                    joined: "",
+                    from: "",
+                    to: "",
+                    organization: "",
+                  }));
+                  setCurrentPage(1);
+                }}
+                className="text-xs font-bold text-brand-primary"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left">
