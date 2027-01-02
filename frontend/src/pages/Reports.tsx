@@ -186,11 +186,11 @@ export function Reports() {
     setRefreshing(y);
     try {
       const res = await ReportService.refresh(id);
-      showNotification(res.data?.message || "Reports rebuilt.", "success");
+      showNotification(res.data?.message || "Reports regenerated.", "success");
       setReloadKey((k) => k + 1);
     } catch (err: any) {
       showNotification(
-        err.response?.data?.error || "Couldn't rebuild the reports.",
+        err.response?.data?.error || "Couldn't regenerate the reports.",
         "error",
       );
     } finally {
@@ -328,14 +328,14 @@ export function Reports() {
                   onClick={() => onRefresh(y, items[0].id)}
                   disabled={refreshing === y}
                   className="flex items-center gap-1.5 text-xs font-bold text-brand-primary disabled:opacity-50"
-                  title="Rebuild from today's data, e.g. after late costs were added"
+                  title="Regenerate from today's data, e.g. after late costs were added"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${
                       refreshing === y ? "animate-spin" : ""
                     }`}
                   />
-                  {refreshing === y ? "Rebuilding..." : "Refresh"}
+                  {refreshing === y ? "Regenerating..." : "Regenerate report"}
                 </button>
               )}
             </div>

@@ -80,7 +80,7 @@ class AnnualReportViewSet(viewsets.ReadOnlyModelViewSet):
         except ValueError as e:
             return Response({"error": str(e)}, status=400)
         return Response(
-            {"message": f"{report.year} reports rebuilt from today's data."}
+            {"message": f"{report.year} reports regenerated from today's data."}
         )
 
     def get_serializer_class(self):
