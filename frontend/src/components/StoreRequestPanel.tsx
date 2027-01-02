@@ -331,6 +331,36 @@ export function StoreRequestPanel({
             {booking.cancelled_by === "customer" ? "the customer" : "you"}
             {booking.cancel_reason ? `: ${booking.cancel_reason}` : ""}.
           </p>
+          {(booking.cancellation_costs || []).length > 0 &&
+            booking.refund_state !== "settling" && (
+              <div className="rounded-xl bg-[var(--bg-app)] border border-[var(--border-soft)] p-3 space-y-1">
+                <p className="font-bold">Settled</p>
+                <ul className="text-xs list-disc pl-4">
+                  {booking.cancellation_costs.map((c: any, i: number) => (
+                    <li key={i}>
+                      {c.label}: {money(c.amount)}
+                    </li>
+                  ))}
+                </ul>
+                <p>
+                  Kept:{" "}
+                  <span className="font-bold">
+                    {money(
+                      Math.max(
+                        0,
+                        Number(booking.amount_paid || 0) -
+                          Number(booking.refund_due || 0),
+                      ),
+                    )}
+                  </span>{" "}
+                  · Refunded: {money(booking.refund_due || 0)}
+                </p>
+                <p className="text-xs text-[var(--text-muted)]">
+                  What's kept can't be more than the deposit (
+                  {money(booking.deposit_due)}).
+                </p>
+              </div>
+            )}
           {booking.refund_state === "due" && (
             <div className="flex items-center gap-2 flex-wrap">
               <p className="font-bold">

@@ -387,6 +387,18 @@ export const BookingService = {
     api.post(`/inventory/bookings/${id}/accept/`, { note }),
   decline: (id: number, reason: string) =>
     api.post(`/inventory/bookings/${id}/decline/`, { reason }),
+  /** Everything out is back in good condition (fix list 1). */
+  checkInAll: (
+    id: number | string,
+    returnReason?: string,
+    returnNote?: string,
+  ) =>
+    api.post(`/inventory/bookings/${id}/check-in-all/`, {
+      return_reason: returnReason,
+      return_note: returnNote,
+    }),
+  undoHandover: (id: number | string) =>
+    api.post(`/inventory/bookings/${id}/undo-handover/`, {}),
   deleteCheck: (id: number) =>
     api.request({
       method: "get",
@@ -464,6 +476,7 @@ export const HandoverCheckService = {
 
 export const ClientService = {
   getAll: (params?: any) => api.get("/users/clients/", { params }),
+  get: (id: number | string) => api.get(`/users/clients/${id}/`),
   history: (id: number | string) => api.get(`/users/clients/${id}/history/`),
   /** allowDuplicate: add even if a client has the same phone or email. */
   create: (data: any, allowDuplicate = false) =>
@@ -489,7 +502,8 @@ export const VendorService = {
       headers: { "Content-Type": "multipart/form-data" },
     }),
   delete: (id: number | string) => api.delete(`/users/vendors/${id}/`),
-  history: (id: number | string) => api.get(`/users/vendors/${id}/history/`),
+  history: (id: number | string, params?: { start?: string; end?: string }) =>
+    api.get(`/users/vendors/${id}/history/`, { params }),
 };
 
 export const AuthService = {
@@ -639,6 +653,9 @@ export const ReceiptService = {
   getAll: (params?: any) => api.get("/payment/receipts/", { params }),
   generate: (paymentId: number | string) =>
     api.post("/payment/receipts/generate/", { payment_id: paymentId }),
+  // Email the client the receipt for a payment (made first if needed).
+  send: (paymentId: number | string, email?: string) =>
+    api.post("/payment/receipts/send/", { payment_id: paymentId, email }),
   update: (id: number | string, data: any) =>
     api.patch(`/payment/receipts/${id}/`, data),
   download: (id: number | string) =>

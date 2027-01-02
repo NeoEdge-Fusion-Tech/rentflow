@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 import { BankAccountService, PayablesService } from "../../api";
 import { apiError } from "./FundingPicker";
+import {
+  ExpenseProof,
+  type PendingProof,
+  uploadPendingProof,
+} from "../ExpenseProof";
+import { useNotification } from "../../context/NotificationContext";
 import type { Creditor } from "../../types";
 
 interface Props {
@@ -28,6 +34,8 @@ export function MoneyReceivedForm({ creditor, onDone, onCancel }: Props) {
   const [newName, setNewName] = useState("");
   const [newPhone, setNewPhone] = useState("");
   const [amount, setAmount] = useState("");
+  const [proof, setProof] = useState<PendingProof[]>([]);
+  const { showNotification } = useNotification();
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [purpose, setPurpose] = useState("");
   const [payBy, setPayBy] = useState("");
@@ -100,7 +108,7 @@ export function MoneyReceivedForm({ creditor, onDone, onCancel }: Props) {
     setBusy(true);
     setError(null);
     try {
-      await PayablesService.recordMoneyReceived({
+      const res = await PayablesService.recordMoneyReceived({
         creditor: creditorId,
         amount,
         date,
@@ -110,6 +118,22 @@ export function MoneyReceivedForm({ creditor, onDone, onCancel }: Props) {
         note: note.trim() || null,
         pay_by: payBy || null,
       });
+      // Proof of payment (fix list 3): the record stays even if it fails.
+      if (proof.length && res?.data?.money_received_id) {
+        const failed = await uploadPendingProof(
+          "money_received",
+          res.data.money_received_id,
+          proof,
+        );
+        if (failed.length)
+          showNotification(
+            `Saved, but the proof didn't save: ${failed.join(
+              ", ",
+            )}. Add it from Receipts.`,
+            "warning",
+          );
+      }
+      setProof([]);
       onDone();
     } catch (err) {
       setError(apiError(err));
@@ -274,6 +298,14 @@ export function MoneyReceivedForm({ creditor, onDone, onCancel }: Props) {
         rows={2}
         placeholder="Note, e.g. agreed repayment terms (optional)"
         className="w-full px-3 py-2 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl text-sm text-[var(--text-main)] outline-none focus:border-brand-primary resize-none"
+      />
+
+      <ExpenseProof
+        target="money_received"
+        objectId={null}
+        pending={proof}
+        onPendingChange={setProof}
+        title="Proof the money came in (optional)"
       />
 
       {error && <p className="text-xs font-bold text-rose-500">{error}</p>}

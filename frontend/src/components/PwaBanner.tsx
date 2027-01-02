@@ -2,7 +2,9 @@ import React from "react";
 import { Download, WifiOff, RefreshCw, X, Info } from "lucide-react";
 import { usePwa } from "../context/PwaContext";
 
-export function PwaBanner() {
+/** showInstall: only signed-in owners and staff are offered the app, never
+ * customers on public pages such as /b/... (fix list 11). */
+export function PwaBanner({ showInstall = true }: { showInstall?: boolean }) {
   const {
     isInstallable,
     isOffline,
@@ -46,7 +48,7 @@ export function PwaBanner() {
       )}
 
       {/* 3. Install App Prompt Banner */}
-      {showInstallBanner && isInstallable && (
+      {showInstall && showInstallBanner && isInstallable && (
         <div className="fixed bottom-5 right-5 z-40 max-w-sm w-[calc(100vw-2.5rem)] bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-2xl p-4 shadow-2xl animate-in slide-in-from-bottom-5 duration-300">
           <div className="flex items-start gap-3">
             <div className="w-10 h-10 rounded-xl bg-brand-primary/10 border border-brand-primary/20 flex items-center justify-center shrink-0">

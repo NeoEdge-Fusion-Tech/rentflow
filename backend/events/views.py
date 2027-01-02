@@ -1,6 +1,7 @@
 import datetime
 from inventory.permissions import PlanIncludes
 from django.db import models as django_models
+from django.db.models import Count
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -109,10 +110,23 @@ class EventDashboardStatsAPIView(APIView):
 
         currency_totals = compute_period_totals(organization, start, end)
 
+        # Project expenses saved before dates were required (fix list 5).
+        undated_qs = ExpenseLineItem.objects.filter(
+            organization=organization, date__isnull=True
+        )
+        undated = undated_qs.count()
+        undated_projects = [
+            {"event_id": r["event_id"], "name": r["event__name"], "count": r["n"]}
+            for r in undated_qs.values("event_id", "event__name")
+            .annotate(n=Count("pk"))
+            .order_by("-n")[:10]
+        ]
         return Response(
             {
                 "period": period,
                 "currencies": currency_totals,
+                "undated_expenses": undated,
+                "undated_projects": undated_projects,
             }
         )
 
@@ -199,6 +213,27 @@ class EventViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         "event": {"range": ("start_date", "end_date")},
     }
 
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.action == "list":
+            from django.db.models import Q
+            from django.utils import timezone
+
+            top = Q(tasks__parent_task__isnull=True)
+            qs = qs.annotate(
+                tasks_total=Count("tasks", filter=top, distinct=True),
+                tasks_done=Count(
+                    "tasks", filter=top & Q(tasks__is_done=True), distinct=True
+                ),
+                tasks_late=Count(
+                    "tasks",
+                    filter=top
+                    & Q(tasks__is_done=False, tasks__due_date__lt=timezone.now()),
+                    distinct=True,
+                ),
+            )
+        return qs
+
     def perform_create(self, serializer):
         user = self.request.user
         kwargs = {"created_by": user, "updated_by": user}
@@ -208,6 +243,22 @@ class EventViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         serializer.save(updated_by=self.request.user)
+
+
+def _save_and_refresh_reports(serializer, **kwargs):
+    """Save an expense; if its date moved, rebuild the saved yearly reports
+    of both years (fix list 5)."""
+    from django.db import transaction
+
+    from reports.services import refresh_saved_years
+
+    inst = serializer.instance
+    before = inst.date or inst.created_at.date()
+    expense = serializer.save(**kwargs)
+    if expense.date and expense.date != before:
+        org = expense.organization
+        transaction.on_commit(lambda: refresh_saved_years(org, [before, expense.date]))
+    return expense
 
 
 class ExpenseLineItemViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
@@ -247,6 +298,9 @@ class ExpenseLineItemViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
             kwargs["organization"] = user.organization
         serializer.save(**kwargs)
 
+    def perform_update(self, serializer):
+        _save_and_refresh_reports(serializer)
+
     @action(detail=False, methods=["post"])
     def duplicate(self, request):
         user = request.user
@@ -282,6 +336,7 @@ class ExpenseLineItemViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 status=400,
             )
 
+        target = Event.objects.get(pk=target_event_id)
         created = []
         for expense in expenses_to_copy:
             new_expense = ExpenseLineItem.objects.create(
@@ -291,11 +346,12 @@ class ExpenseLineItemViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 vendor=expense.vendor,
                 name=expense.name,
                 # Planned, not spent (issue 85): last time's amount to go by,
-                # no date and nothing paid or owed until it's confirmed.
+                # nothing paid or owed until it's confirmed. Dated like a new
+                # expense on this project (fix list 5).
                 amount=0,
                 planned_amount=expense.planned_amount or expense.amount,
                 description=expense.description,
-                date=None,
+                date=target.default_expense_date(),
                 created_by=user,
             )
             created.append(new_expense)
@@ -323,7 +379,11 @@ class ExpenseLineItemViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
             return Response({"error": "Enter an amount greater than zero."}, status=400)
         try:
             when = date_cls.fromisoformat(
-                str(request.data.get("date") or timezone.localdate())
+                str(
+                    request.data.get("date")
+                    or expense.date
+                    or expense.event.default_expense_date()
+                )
             )
         except ValueError:
             return Response({"error": "Enter a valid date."}, status=400)
@@ -343,11 +403,41 @@ class ChecklistTaskViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     plan_feature = "has_projects"
     required_module = "projects"
     filter_backends = [django_filters.DjangoFilterBackend]
-    filterset_fields = ["event", "checklist_type", "assigned_to"]
+    filterset_fields = ["event", "checklist_type", "assigned_to", "is_done"]
 
     def get_queryset(self):
-        # Top-level tasks only; subtasks are nested under each via the serializer.
-        return super().get_queryset().filter(parent_task__isnull=True)
+        """Top-level tasks only; subtasks are nested under each via the
+        serializer. Extra filters for the all-projects list: ?mine=1,
+        ?late=1, ?due_within=<days>, ?active=1 (project not finished)."""
+        from datetime import timedelta
+
+        from django.db.models import F
+        from django.utils import timezone
+
+        qs = (
+            super()
+            .get_queryset()
+            .filter(parent_task__isnull=True)
+            .select_related("event", "assigned_to")
+            .prefetch_related("subtasks__assigned_to", "subtasks__event")
+        )
+        params = self.request.query_params
+        now = timezone.now()
+        if params.get("mine") in ("1", "true"):
+            qs = qs.filter(assigned_to=self.request.user)
+        if params.get("late") in ("1", "true"):
+            qs = qs.filter(is_done=False, due_date__lt=now)
+        days = params.get("due_within")
+        if days and days.isdigit():
+            qs = qs.filter(is_done=False, due_date__lt=now + timedelta(days=int(days)))
+        if params.get("active") in ("1", "true"):
+            qs = qs.exclude(event__status__in=["completed", "cancelled"])
+        if "event" not in params:
+            # Across projects: soonest due first, undated last.
+            qs = qs.order_by(
+                "is_done", F("due_date").asc(nulls_last=True), "event_id", "position"
+            )
+        return qs
 
     def perform_create(self, serializer):
         user = self.request.user

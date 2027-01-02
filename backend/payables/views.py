@@ -82,7 +82,10 @@ def _vendor_schedule(e, item):
         return None
     before = Decimal(before)
     after = Decimal(e.amount) - before
-    repaid = Decimal(item["repaid"])
+    # Paid now counts against the part due before the event first.
+    repaid = Decimal(item["repaid"]) + (
+        Decimal(e.paid_now) if getattr(e, "is_part_paid", False) else Decimal("0")
+    )
     first_left = max(Decimal("0"), before - repaid)
     second_left = max(Decimal("0"), after - max(Decimal("0"), repaid - before))
     event = e.event
@@ -109,7 +112,10 @@ def _debt_row(item):
         "expense_id": e.pk,
         "name": e.name,
         "date": e.date or e.created_at.date(),
-        "amount": _money(e.amount),
+        "amount": _money(services.owed(e)),
+        # The whole cost, when only part of it is owed (fix list 4).
+        "full_amount": _money(e.amount),
+        "paid_now": _money(e.paid_now) if getattr(e, "is_part_paid", False) else None,
         "repaid": _money(item["repaid"]),
         "outstanding": (
             _money(item["outstanding"])
@@ -585,13 +591,19 @@ class SummaryView(APIView):
         late_amount = due_soon_amount = Decimal("0")
         late_count = due_soon_count = 0
         for item in services.debts(org):
-            total_owed += Decimal(item["expense"].amount)
+            total_owed += services.owed(item["expense"])
             total_repaid += item["repaid"]
             if item["outstanding"] <= 0:
                 continue
             e = item["expense"]
             outstanding += item["outstanding"]
-            by_source[e.funding_source] += item["outstanding"]
+            # A part-paid company expense is owed to a vendor, like credit.
+            source = (
+                FundedExpense.FUNDING_CREDIT
+                if e.funding_source == FundedExpense.FUNDING_COMPANY
+                else e.funding_source
+            )
+            by_source[source] += item["outstanding"]
             pay_by = _pay_by(e)
             if pay_by and pay_by < today:
                 late_amount += item["outstanding"]
@@ -627,7 +639,7 @@ class SummaryView(APIView):
                 ),
                 "pending_claims": len(pending),
                 "pending_amount": _money(
-                    sum((Decimal(i["expense"].amount) for i in pending), Decimal("0"))
+                    sum((services.owed(i["expense"]) for i in pending), Decimal("0"))
                 ),
                 "repaid_this_month": _money(repaid_this_month),
                 "late_count": late_count,

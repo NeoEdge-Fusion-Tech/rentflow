@@ -415,6 +415,10 @@ class Quotation(models.Model):
         related_name="source_quotation",
     )
     converted_at = models.DateTimeField(null=True, blank=True)
+    # For the client's link to view the quotation (/q/<token>).
+    share_token = models.UUIDField(
+        default=uuid.uuid4, unique=True, editable=False, db_index=True
+    )
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -480,6 +484,9 @@ class Receipt(models.Model):
     status = models.CharField(max_length=20, choices=status_choices, default="issued")
     amount = models.DecimalField(max_digits=20, decimal_places=2)
     notes = models.TextField(blank=True, null=True)
+    # When it was last emailed to the client, and to which address.
+    sent_at = models.DateTimeField(null=True, blank=True)
+    sent_to = models.EmailField(blank=True, default="")
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -595,8 +602,8 @@ class GeneralExpense(FundedExpense):
     )
 
     def save(self, *args, **kwargs):
-        if self.expense_type == "vendor" and self.vendor_id:
-            self.name = self.vendor.service
+        if self.vendor_id and not (self.name or "").strip():
+            self.name = self.vendor.service or self.vendor.business_name
         # An expense always has a date, so "This month" and the date filters
         # count it (issue 73). No date given means today.
         if not self.date:

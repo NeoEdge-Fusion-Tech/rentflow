@@ -639,14 +639,12 @@ class ClientSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         from rest_framework.exceptions import ValidationError
 
         errors = {}
+        from .phone import phone_problem
+
         for field in ("phone_number", "contact_phone"):
-            value = (data.get(field) or "").strip()
-            if value:
-                digits = re.sub(r"\D", "", value)
-                if not re.fullmatch(r"\+?[\d\s().-]+", value) or not (
-                    7 <= len(digits) <= 15
-                ):
-                    errors[field] = "Enter a phone number like 0801 234 5678."
+            problem = phone_problem(data.get(field))
+            if problem:
+                errors[field] = problem
         if errors:
             raise ValidationError(errors)
 

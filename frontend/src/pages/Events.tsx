@@ -31,6 +31,12 @@ import {
 } from "../components/DateFilterBar";
 import { ActionMenu } from "../components/ActionMenu";
 import { useVisibility } from "../context/VisibilityContext";
+import {
+  ProjectClientField,
+  clientFromInvoices,
+} from "../components/ProjectClientField";
+import { clientName } from "../utils/clientName";
+import { TaskChip } from "../components/ProjectTaskProgress";
 
 const formatDateRange = (start?: string, end?: string) => {
   const s = start ? new Date(start) : null;
@@ -84,6 +90,7 @@ export function Events() {
     end_date: "",
     invoices: [] as (number | string)[],
     feedback_template_id: "" as number | string,
+    client: null as number | null,
   });
 
   const fetchEvents = async (page = 1) => {
@@ -154,6 +161,7 @@ export function Events() {
       end_date: "",
       invoices: [],
       feedback_template_id: "",
+      client: null,
     });
     setIsModalOpen(true);
   };
@@ -215,7 +223,7 @@ export function Events() {
             Projects
           </h1>
           <p className="text-[var(--text-muted)]">
-            Track profit & loss and task checklists for each event or project.
+            Plan each project's tasks and track its profit & loss.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -365,10 +373,10 @@ export function Events() {
                 <h3 className="text-lg font-bold text-[var(--text-main)] mb-1">
                   {ev.name}
                 </h3>
-                {ev.client_details?.business_name && (
+                {(ev.client_name || ev.client_details?.business_name) && (
                   <div className="flex items-center gap-1.5 text-xs text-[var(--text-muted)] mb-1.5">
                     <User className="w-3.5 h-3.5" />
-                    {ev.client_details.business_name}
+                    {ev.client_name || clientName(ev.client_details)}
                   </div>
                 )}
                 {(ev.start_date || ev.end_date) && (
@@ -383,6 +391,9 @@ export function Events() {
                       : "—"}
                   </div>
                 )}
+                <div className="mb-4">
+                  <TaskChip progress={ev.tasks} />
+                </div>
 
                 <div className="space-y-2 pt-4 border-t border-[var(--border-subtle)]">
                   <div className="flex items-center justify-between gap-3">
@@ -482,6 +493,9 @@ export function Events() {
                   <th className="py-3.5 px-5 text-[11px] font-bold uppercase tracking-wider whitespace-nowrap">
                     Status
                   </th>
+                  <th className="py-3.5 px-5 text-[11px] font-bold uppercase tracking-wider whitespace-nowrap">
+                    Tasks
+                  </th>
                   <th className="py-3.5 px-5 text-[11px] font-bold uppercase tracking-wider whitespace-nowrap text-right">
                     Revenue
                   </th>
@@ -509,7 +523,8 @@ export function Events() {
               <tbody className="divide-y divide-[var(--border-subtle)]">
                 {events.map((ev) => {
                   const profit = parseFloat(ev.profit) || 0;
-                  const client = ev.client_details?.business_name;
+                  const client =
+                    ev.client_name || clientName(ev.client_details);
                   return (
                     <tr
                       key={ev.event_id}
@@ -555,6 +570,9 @@ export function Events() {
                         >
                           {ev.status}
                         </span>
+                      </td>
+                      <td className="py-4 px-5">
+                        <TaskChip progress={ev.tasks} />
                       </td>
                       <td className="py-4 px-5 font-bold text-[var(--text-main)] whitespace-nowrap tabular-nums">
                         <RevenueDisplay
@@ -649,7 +667,9 @@ export function Events() {
                           {ev.name}
                         </p>
                         <p className="text-xs text-[var(--text-muted)] truncate">
-                          {ev.client_details?.business_name || "—"}
+                          {ev.client_name ||
+                            clientName(ev.client_details) ||
+                            "—"}
                         </p>
                       </div>
                     </div>
@@ -671,7 +691,7 @@ export function Events() {
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap gap-4 text-xs text-[var(--text-muted)] pl-11 mb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-muted)] pl-11 mb-3">
                     <span>
                       {ev.start_date
                         ? new Date(ev.start_date).toLocaleDateString()
@@ -681,6 +701,7 @@ export function Events() {
                         ? new Date(ev.end_date).toLocaleDateString()
                         : "—"}
                     </span>
+                    <TaskChip progress={ev.tasks} />
                   </div>
 
                   <div className="grid grid-cols-3 gap-2 pl-11 pt-2 border-t border-[var(--border-subtle)]">
@@ -876,6 +897,7 @@ export function Events() {
                     <input
                       type="date"
                       value={formData.end_date}
+                      min={formData.start_date || undefined}
                       onChange={(e) =>
                         setFormData({ ...formData, end_date: e.target.value })
                       }
@@ -902,15 +924,26 @@ export function Events() {
                   </select>
                 </div>
 
+                <ProjectClientField
+                  value={formData.client}
+                  onChange={(client) => setFormData({ ...formData, client })}
+                />
+
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-[var(--text-muted)]">
                     Revenue Invoices (optional)
                   </label>
                   <InvoiceMultiSelect
                     invoices={invoices}
+                    clientId={formData.client}
                     value={(formData.invoices as any[]).map(String)}
                     onChange={(ids) =>
-                      setFormData({ ...formData, invoices: ids })
+                      setFormData({
+                        ...formData,
+                        invoices: ids,
+                        client:
+                          formData.client ?? clientFromInvoices(invoices, ids),
+                      })
                     }
                   />
                 </div>

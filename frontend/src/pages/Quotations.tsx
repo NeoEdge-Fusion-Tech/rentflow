@@ -15,12 +15,14 @@ import {
   Copy,
   Eye,
   Check,
+  Share2,
 } from "lucide-react";
 import { cn } from "@/src/utils";
 import { useNotification } from "../context/NotificationContext";
 import { QuotationService, AuthService, readIssueResult } from "../api";
 import { RevenueDisplay } from "../components/RevenueDisplay";
 import { ActionMenu } from "../components/ActionMenu";
+import { copyText, quotationLink } from "../utils/shareLink";
 import {
   DateFilterBar,
   DEFAULT_DATE_FILTER,
@@ -504,6 +506,23 @@ export function Quotations() {
                         icon: Download,
                         onClick: () => handleDownload(quotation),
                       },
+                      ...(quotation.share_token
+                        ? [
+                            {
+                              label: "Copy share link",
+                              icon: Share2,
+                              onClick: async () => {
+                                await copyText(
+                                  quotationLink(quotation.share_token),
+                                );
+                                showNotification(
+                                  "Quotation link copied. Send it to your client.",
+                                  "success",
+                                );
+                              },
+                            },
+                          ]
+                        : []),
                       // Record what the client said (issue 75).
                       ...(
                         [

@@ -361,7 +361,12 @@ export function QuotationEditor() {
       return null;
     }
     if (lineItems.length === 0 || lineItems.some((li) => !li.name)) {
-      showNotification("Every line item needs a name.", "warning");
+      showNotification(
+        lineItems.length === 0
+          ? "Add at least one line item."
+          : "Every line item needs a name.",
+        "warning",
+      );
       return null;
     }
     const targetStatus = statusOverride || formData.status;

@@ -277,8 +277,10 @@ class PublicBookingRequestView(APIView):
                 "reply_by": booking.respond_by,
                 "reply_by_text": store_flow.when(booking, booking.respond_by),
                 "emailed": bool(email),
-                # Only the customer's own email gets the private link; it is
-                # never shown on screen.
+                # The private link, shown once to whoever just sent the
+                # request, with a Copy button (fix list 10). Resending it
+                # only ever goes to the customer's email.
+                "link_token": booking.public_token,
             },
             status=status.HTTP_201_CREATED,
         )

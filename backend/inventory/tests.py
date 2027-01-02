@@ -973,7 +973,7 @@ class ProductAccessoryTests(KitTestCase):
 
 
 class BookingStatusFollowsHandoverTests(KitTestCase):
-    def test_out_then_short_return_stays_picked_up(self):
+    def test_out_then_short_return_is_return_incomplete(self):
         unit = self.make_unit("PLATES", unit_type="bulk", quantity=200)
         bu = self.book(unit, quantity=200)
         booking = bu.booking_item.booking
@@ -984,7 +984,8 @@ class BookingStatusFollowsHandoverTests(KitTestCase):
 
         self.scan(serial_number="PLATES", action="return", qty_good=188, qty_damaged=0)
         booking.refresh_from_db()
-        self.assertEqual(booking.status, "picked_up")
+        # Fix list 1: part back, part still out.
+        self.assertEqual(booking.status, "returned_incomplete")
         handover = self.api.get(f"/api/inventory/bookings/{booking.pk}/").json()[
             "handover"
         ]

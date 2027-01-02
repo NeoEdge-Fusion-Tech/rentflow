@@ -531,6 +531,26 @@ export function Dashboard() {
         </div>
       )}
 
+      {/* Expenses saved before dates were required (fix list 5). */}
+      {showPl && Number(plStats?.undated_expenses) > 0 && (
+        <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-sm text-amber-800 dark:text-amber-300 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="font-bold">
+            {plStats.undated_expenses} expense
+            {plStats.undated_expenses === 1 ? " has" : "s have"} no date
+          </span>
+          <span>They count in the month they were added. Fix them in:</span>
+          {(plStats.undated_projects || []).map((p: any) => (
+            <Link
+              key={p.event_id}
+              to={`/events/${p.event_id}`}
+              className="font-bold underline"
+            >
+              {p.name} ({p.count})
+            </Link>
+          ))}
+        </div>
+      )}
+
       {/* Profit & Loss */}
       {showPl && (
         <div className="bg-[var(--bg-surface)] p-6 rounded-2xl border border-[var(--border-soft)] shadow-sm transition-all duration-300 space-y-6">

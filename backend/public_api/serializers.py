@@ -259,6 +259,16 @@ class PublicBookingRequestSerializer(serializers.ModelSerializer):
     email = serializers.EmailField(write_only=True, required=False, allow_blank=True)
     contact_name = serializers.CharField(max_length=255)
     contact_phone = serializers.CharField(max_length=50)
+
+    def validate_contact_phone(self, value):
+        # The same rule as the Clients form (fix list 8).
+        from users.phone import phone_problem
+
+        problem = phone_problem(value)
+        if problem:
+            raise serializers.ValidationError(problem)
+        return value.strip()
+
     # Optional, for event hires (S7): used for the title and checked against
     # the hire dates (S4).
     event_name = serializers.CharField(

@@ -10,6 +10,7 @@ import {
   premiumAnswer,
   usePlans,
 } from "../components/marketing/plans";
+import { MARKETPLACE_ACCESS_CONFIG } from "../config/marketplaceAccess";
 
 /**
  * Public pricing page. Plans come from the API; signed-out visitors are
@@ -68,10 +69,28 @@ export function Pricing() {
     );
   };
 
+  // The same switch as the store's Coming Soon mask (fix list 12).
+  const storeNotOpen = MARKETPLACE_ACCESS_CONFIG.enabled;
+
   return (
     <MarketingLayout title="Pricing | NeoOps">
       <div className="ne-page-top">
+        {storeNotOpen && (
+          <div
+            className="ne-wrap"
+            style={{ textAlign: "center", marginBottom: "24px" }}
+          >
+            <span className="ne-soon" style={{ fontSize: "14px" }}>
+              Coming soon
+            </span>
+            <p style={{ marginTop: "10px" }}>
+              Paid plans open when the NeoOps store opens. The prices below may
+              still change.
+            </p>
+          </div>
+        )}
         <PricingPlans
+          comingSoon={storeNotOpen}
           data={plans}
           onChooseFree={handleDowngrade}
           onChoosePremium={handleUpgrade}

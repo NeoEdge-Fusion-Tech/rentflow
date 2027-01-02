@@ -621,6 +621,7 @@ class HandoverCheckSerializer(serializers.ModelSerializer):
             "stage",
             "quantity",
             "quantity_damaged",
+            "quantity_lost",
             "note",
             "has_issues",
             "is_incomplete",
@@ -668,6 +669,63 @@ class BookingItemUnitSerializer(TenantSerializerMixin, serializers.ModelSerializ
             "status",
             "handover_checks",
         ]
+
+
+def _handover_log(booking):
+    """When it went out and came back, by whom, and what came back damaged or
+    lost, for the booking page."""
+    checks = list(
+        HandoverCheck.objects.filter(booking_item_unit__booking_item__booking=booking)
+        .select_related(
+            "performed_by",
+            "booking_item_unit__product_unit",
+            "booking_item_unit__product_unit__product",
+        )
+        .order_by("-performed_at", "-check_id")
+    )
+
+    def last(stage):
+        c = next((c for c in checks if c.stage == stage), None)
+        return {"at": c.performed_at, "by": _user_name(c.performed_by)} if c else None
+
+    problems = []
+    for c in checks:
+        if c.stage != HandoverCheck.STAGE_CHECK_IN:
+            continue
+        unit = c.booking_item_unit.product_unit
+        name = unit.product.name + (
+            f" ({unit.serial_number})" if unit.serial_number else ""
+        )
+        lost = c.quantity_lost
+        damaged = max(0, c.quantity_damaged - (lost if unit.unit_type != "bulk" else 0))
+        if damaged:
+            problems.append({"kind": "damaged", "quantity": damaged, "name": name})
+        if lost:
+            problems.append({"kind": "lost", "quantity": lost, "name": name})
+        for ln in c.lines.all():
+            if ln.issue in ("missing", "damaged"):
+                problems.append(
+                    {
+                        "kind": ln.issue,
+                        "quantity": ln.expected_quantity - ln.confirmed_quantity,
+                        "name": f"{ln.name} (with {unit.product.name})",
+                    }
+                )
+    return {
+        "last_check_out": last(HandoverCheck.STAGE_CHECK_OUT),
+        "last_check_in": last(HandoverCheck.STAGE_CHECK_IN),
+        "problems": problems,
+        "can_undo": bool(checks) and booking.status != "cancelled",
+        "last_action": (
+            (
+                "check_out"
+                if checks[0].stage == HandoverCheck.STAGE_CHECK_OUT
+                else "check_in"
+            )
+            if checks
+            else None
+        ),
+    }
 
 
 def _price_line(item_data, pickup, return_date, keep_unit=None):
@@ -883,13 +941,22 @@ class BookingSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         booked = sum(i.quantity_booked or 0 for i in items)
         out = sum(i.total_picked_up or 0 for i in items)
         back = sum(i.total_returned or 0 for i in items)
-        return {
+        data = {
             "booked": booked,
             "out": out,
             "back": back,
             # Went out and hasn't come back yet.
             "not_returned": max(0, out - back),
+            # Marked returned by hand before check ins were required: the
+            # stock is still out until someone checks it in (fix list 1).
+            "needs_check_in": obj.status in ("returned", "returned_incomplete")
+            and out > back,
         }
+        if self.context.get("view") is not None and getattr(
+            self.context["view"], "action", None
+        ) in ("retrieve", "check_in_all", "undo_handover"):
+            data.update(_handover_log(obj))
+        return data
 
     def get_client_name(self, obj):
         c = obj.client

@@ -120,12 +120,15 @@ export function PricingPlans({
   onChoosePremium,
   isUpgrading,
   currentPlanName,
+  comingSoon = false,
 }: {
   data: ReturnType<typeof usePlans>;
   onChooseFree: () => void;
   onChoosePremium: (plan: Plan) => void;
   isUpgrading?: boolean;
   currentPlanName?: string;
+  /** Until the store opens, paid plans say "Coming soon" (fix list 12). */
+  comingSoon?: boolean;
 }) {
   const { free, monthly, yearly, loading } = data;
   const [annual, setAnnual] = useState(false);
@@ -415,7 +418,11 @@ export function PricingPlans({
                   type="button"
                   className="ne-btn ne-btn-peach"
                   onClick={() => onChoosePremium(premium)}
-                  disabled={isUpgrading || isCurrent(premium)}
+                  disabled={
+                    isUpgrading ||
+                    isCurrent(premium) ||
+                    (comingSoon && !isCurrent(premium))
+                  }
                   style={{
                     marginTop: "28px",
                     justifyContent: "space-between",
@@ -427,11 +434,13 @@ export function PricingPlans({
                 >
                   {isCurrent(premium)
                     ? "Current plan"
-                    : isUpgrading
-                      ? "Redirecting…"
-                      : currentPlanName
-                        ? `Upgrade to ${premium.name}`
-                        : "Start free, upgrade anytime"}
+                    : comingSoon
+                      ? "Coming soon"
+                      : isUpgrading
+                        ? "Redirecting…"
+                        : currentPlanName
+                          ? `Upgrade to ${premium.name}`
+                          : "Start free, upgrade anytime"}
                   <span className="ne-arrow" style={{ background: "#07294C" }}>
                     <Arrow stroke="#FFC17D" />
                   </span>

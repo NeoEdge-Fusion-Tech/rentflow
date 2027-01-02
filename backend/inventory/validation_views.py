@@ -623,7 +623,40 @@ class ValidationAssignUnitView(APIView):
             pickup_date=booking.pickup_date,
             return_date=booking.return_date,
         )
+        # Fix list 21: say so when this unit can't cover it for these dates.
+        short = 0
+        if booking.pickup_date and booking.return_date:
+            available, _ = unit.product.unit_availability(
+                booking.pickup_date,
+                booking.return_date,
+                exclude_booking_id=booking.pk,
+            )
+            free = next(
+                (
+                    getattr(u, "temp_available_qty", 0)
+                    for u in available
+                    if u.pk == unit.pk
+                ),
+                0,
+            )
+            short = max(0, qty - free)
+        still_needed = max(0, item.quantity_booked - assigned_qty - qty)
         return Response(
-            {"booking_item_unit_id": bu.booking_item_unit_id, "quantity": bu.quantity},
+            {
+                "booking_item_unit_id": bu.booking_item_unit_id,
+                "quantity": bu.quantity,
+                "short": short,
+                "still_needed": still_needed,
+                "message": (
+                    f"Assigned, but only {qty - short} of {qty} are free for "
+                    "these dates."
+                    if short
+                    else (
+                        f"Unit assigned. {still_needed} more still to assign."
+                        if still_needed
+                        else "Unit assigned to booking."
+                    )
+                ),
+            },
             status=201,
         )

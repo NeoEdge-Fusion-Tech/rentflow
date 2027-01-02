@@ -283,6 +283,11 @@ export function Inventory() {
 
   const unitActions = (product: any, unit: any) => [
     {
+      label: "Edit unit",
+      icon: Edit2,
+      onClick: () => handleEditProductClick(product, unit.product_unit_id),
+    },
+    {
       label: "Purchase receipts",
       icon: Paperclip,
       onClick: () => openUnitReceipts(product, unit),
@@ -360,12 +365,21 @@ export function Inventory() {
     }
   };
 
-  const handleEditProductClick = (product: any) => {
+  // Open the product's edit form; with a unit, that unit is the one
+  // opened, scrolled to and highlighted.
+  const handleEditProductClick = (product: any, focusUnitId?: number) => {
+    const focus = Math.max(
+      0,
+      (product.units || []).findIndex(
+        (u: any) => u.product_unit_id === focusUnitId,
+      ),
+    );
     setEditingProductId(product.product_id);
+    setFocusUnitIndex(focusUnitId ? focus : null);
     setCollapsedUnits(
       (product.units || [])
         .map((_: any, i: number) => i)
-        .filter((i: number) => i > 0),
+        .filter((i: number) => i !== focus),
     );
     setProductTags(product.marketplace_tags || []);
     setLinkedAccessories(product.linked_accessories || []);
@@ -462,6 +476,21 @@ export function Inventory() {
     newProduct.available_for_rental && marketplaceTags.length > 0;
   // Unit cards in the product form can be collapsed to a one-line summary.
   const [collapsedUnits, setCollapsedUnits] = useState<number[]>([]);
+  const [focusUnitIndex, setFocusUnitIndex] = useState<number | null>(null);
+  useEffect(() => {
+    if (focusUnitIndex == null || !showAddModal) return;
+    const t = setTimeout(() => {
+      document
+        .getElementById(`edit-unit-${focusUnitIndex}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 150);
+    // The highlight fades after a moment.
+    const off = setTimeout(() => setFocusUnitIndex(null), 2500);
+    return () => {
+      clearTimeout(t);
+      clearTimeout(off);
+    };
+  }, [focusUnitIndex, showAddModal]);
   // Accordion: opening one unit closes the others; clicking an open unit
   // closes it.
   const toggleUnitCollapsed = (i: number) =>
@@ -1389,9 +1418,17 @@ export function Inventory() {
                                 }
                               />
                               <div className="min-w-0">
-                                <p className="text-xs sm:text-sm font-semibold text-[var(--text-main)] line-clamp-2 break-words">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleEditProductClick(product);
+                                  }}
+                                  title="Edit product"
+                                  className="text-left text-xs sm:text-sm font-semibold text-[var(--text-main)] line-clamp-2 break-words hover:text-brand-primary hover:underline"
+                                >
                                   {product.name}
-                                </p>
+                                </button>
                                 <p className="2xl:hidden text-[11px] text-[var(--text-muted)] truncate">
                                   {product.category_name || "Uncategorized"}
                                 </p>
@@ -1556,9 +1593,20 @@ export function Inventory() {
                                               />
                                             )}
                                             <div className="min-w-0">
-                                              <div className="text-sm font-semibold text-[var(--text-main)]">
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  handleEditProductClick(
+                                                    product,
+                                                    unit.product_unit_id,
+                                                  );
+                                                }}
+                                                title="Edit this unit"
+                                                className="text-left text-sm font-semibold text-[var(--text-main)] hover:text-brand-primary hover:underline"
+                                              >
                                                 {unit.name || "-"}
-                                              </div>
+                                              </button>
                                               {unit.unit_type === "single" &&
                                                 unit.serial_number && (
                                                   <div className="text-xs font-mono text-[var(--text-muted)] mt-1">
@@ -1732,9 +1780,17 @@ export function Inventory() {
                             }
                           />
                           <div className="min-w-0">
-                            <p className="font-bold text-[var(--text-main)] text-sm truncate">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleEditProductClick(product);
+                              }}
+                              title="Edit product"
+                              className="block max-w-full text-left font-bold text-[var(--text-main)] text-sm truncate hover:text-brand-primary hover:underline"
+                            >
                               {product.name}
-                            </p>
+                            </button>
                             <p className="text-xs text-[var(--text-muted)] flex items-center gap-1">
                               <Tag className="w-3 h-3" />
                               {product.category_name || "Uncategorized"}
@@ -1851,9 +1907,20 @@ export function Inventory() {
                                     />
                                   )}
                                   <div className="min-w-0">
-                                    <p className="text-sm font-semibold text-[var(--text-main)] truncate">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleEditProductClick(
+                                          product,
+                                          unit.product_unit_id,
+                                        );
+                                      }}
+                                      title="Edit this unit"
+                                      className="block max-w-full text-left text-sm font-semibold text-[var(--text-main)] truncate hover:text-brand-primary hover:underline"
+                                    >
                                       {unit.name || "-"}
-                                    </p>
+                                    </button>
                                     {unit.unit_type === "single" &&
                                       unit.serial_number && (
                                         <p className="text-xs font-mono text-[var(--text-muted)] mt-1">
@@ -2284,9 +2351,12 @@ export function Inventory() {
                   return (
                     <div
                       key={i}
+                      id={`edit-unit-${i}`}
                       className={cn(
                         "flex flex-col gap-3 bg-[var(--bg-app)] rounded-2xl border mb-3 transition-colors",
                         collapsed ? "p-3" : "p-4",
+                        focusUnitIndex === i &&
+                          "ring-2 ring-brand-primary ring-offset-2 ring-offset-[var(--bg-surface)]",
                         hasProblem && collapsed
                           ? "border-rose-500/50"
                           : "border-[var(--border-soft)]",

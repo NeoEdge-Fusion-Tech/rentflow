@@ -911,10 +911,9 @@ export function Vendors() {
 
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-[var(--text-muted)]">
-                    Vendor Service <span className="text-rose-500">*</span>
+                    What they do (optional)
                   </label>
                   <input
-                    required
                     type="text"
                     value={formData.service}
                     onChange={(e) =>
@@ -927,10 +926,9 @@ export function Vendors() {
 
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-[var(--text-muted)]">
-                    Contact Name <span className="text-rose-500">*</span>
+                    Contact Name (optional)
                   </label>
                   <input
-                    required
                     type="text"
                     value={formData.contact_name}
                     onChange={(e) =>
@@ -1112,12 +1110,7 @@ export function Vendors() {
                 </button>
                 <button
                   type="submit"
-                  disabled={
-                    isSaving ||
-                    !formData.business_name.trim() ||
-                    !formData.service.trim() ||
-                    !formData.contact_name.trim()
-                  }
+                  disabled={isSaving || !formData.business_name.trim()}
                   className="px-6 py-2.5 bg-brand-primary text-white font-bold rounded-xl hover:bg-brand-secondary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isSaving

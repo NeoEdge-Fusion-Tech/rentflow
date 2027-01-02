@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Check, Search } from "lucide-react";
+import { clientName } from "../utils/clientName";
 
 interface Props {
   invoices: any[];
@@ -27,12 +28,23 @@ const date = (d?: string) =>
  * the first line and client · issue date · amount on the second, with a
  * search box for long lists. Selected invoices are listed first.
  */
-export function InvoiceMultiSelect({ invoices, value, onChange }: Props) {
+export function InvoiceMultiSelect({
+  invoices,
+  value,
+  onChange,
+  clientId,
+}: Props & { clientId?: number | string | null }) {
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
 
   const clientOf = (inv: any) =>
-    inv.client_details?.business_name || inv.client_name || "";
+    (inv.client_details && clientName(inv.client_details)) ||
+    inv.client_name ||
+    "";
+  // The project's client's invoices come first (fix list 6).
+  const isClients = (inv: any) =>
+    !!clientId &&
+    String(inv.client ?? inv.client_details?.client_id) === String(clientId);
 
   const rows = invoices
     .filter(
@@ -45,7 +57,8 @@ export function InvoiceMultiSelect({ invoices, value, onChange }: Props) {
     .sort(
       (a, b) =>
         Number(value.includes(String(b.invoice_id))) -
-        Number(value.includes(String(a.invoice_id))),
+          Number(value.includes(String(a.invoice_id))) ||
+        Number(isClients(b)) - Number(isClients(a)),
     );
 
   const toggle = (id: string) =>

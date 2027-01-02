@@ -173,7 +173,7 @@ def _flag_reason(lines):
     return ". ".join(parts)
 
 
-def record_check(booking_unit, stage, qty, lines, user, note="", damaged=0):
+def record_check(booking_unit, stage, qty, lines, user, note="", damaged=0, lost=0):
     """Record a check out / check in: who, when, how many (and on check in,
     how many came back damaged), and the confirmed accessories (no lines
     when the unit has none)."""
@@ -193,6 +193,7 @@ def record_check(booking_unit, stage, qty, lines, user, note="", damaged=0):
         stage=stage,
         quantity=qty,
         quantity_damaged=damaged,
+        quantity_lost=max(0, min(int(lost or 0), qty)),
         note=note or None,
         has_issues=bool(losses) or bool(damaged),
         is_incomplete=stage == HandoverCheck.STAGE_CHECK_IN

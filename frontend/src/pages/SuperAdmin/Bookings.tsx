@@ -20,8 +20,8 @@ export function Bookings() {
       searchPlaceholder="Booking ID, title, client, venue, product or organization…"
       statusOptions={[
         { value: "request", label: "Request" },
-        { value: "booked", label: "Booked" },
-        { value: "confirmed", label: "Confirmed" },
+        { value: "reserved", label: "Reserved" },
+        { value: "confirmed", label: "Booked" },
         { value: "picked_up", label: "Picked up" },
         { value: "returned", label: "Returned" },
         { value: "returned_incomplete", label: "Returned incomplete" },

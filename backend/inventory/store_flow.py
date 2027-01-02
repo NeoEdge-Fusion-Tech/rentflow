@@ -532,6 +532,32 @@ def settle(booking, lines, user=None):
     notify_customer(booking, "settled")
 
 
+def record_refund_credit(booking, amount, user=None, when=None):
+    """The money given back on a cancelled booking, as a credit note already
+    marked refunded, so it comes off revenue and cash collected (fix list 7).
+    Only up to what is still held on the invoice. Returns the note or None."""
+    from decimal import Decimal
+
+    from payment import ledger
+    from payment.models import CreditNote
+
+    invoice = ledger.main_invoice(booking)
+    if invoice is None or not amount:
+        return None
+    amount = min(Decimal(amount), Decimal(invoice.refundable))
+    if amount <= 0:
+        return None
+    return CreditNote.objects.create(
+        invoice=invoice,
+        organization=invoice.organization,
+        amount=amount,
+        reason=f"Refund: {booking.cancel_reason or 'booking cancelled'}"[:255],
+        refunded=True,
+        issue_date=when or timezone.now(),
+        created_by=user,
+    )
+
+
 def mark_refund_paid(booking, user=None):
     if booking.refund_state != "due":
         raise FlowError("No refund is due on this booking.")
@@ -539,6 +565,7 @@ def mark_refund_paid(booking, user=None):
     if user is not None:
         booking.updated_by = user
     booking.save(update_fields=["refund_state", "updated_by"])
+    record_refund_credit(booking, booking.refund_due, user)
     notify_customer(booking, "refund_paid")
 
 
@@ -593,10 +620,28 @@ def close_unpaid_invoice(booking):
     (then it stays, so the refund can be seen against it)."""
     from payment import ledger
 
+    from decimal import Decimal
+
+    from payment.models import CreditNote
+
     for invoice in booking.invoices.exclude(status="cancelled"):
-        if ledger.invoice_paid(invoice) <= 0:
+        paid = ledger.invoice_paid(invoice)
+        if paid <= 0:
             invoice.status = "cancelled"
             invoice.save(update_fields=["status"])
+            continue
+        # Part paid: the balance will never be charged, so it isn't revenue
+        # (fix list 7). Only the money in hand (less any refund) counts.
+        held = Decimal(paid) - Decimal(invoice.refunded or 0)
+        rest = Decimal(invoice.net_total) - max(Decimal("0"), held)
+        if rest > 0:
+            CreditNote.objects.create(
+                invoice=invoice,
+                organization=invoice.organization,
+                amount=rest,
+                reason="Booking cancelled: balance not charged",
+                issue_date=booking.cancelled_at or timezone.now(),
+            )
 
 
 # ------------------------------------------------- expiry and reminders

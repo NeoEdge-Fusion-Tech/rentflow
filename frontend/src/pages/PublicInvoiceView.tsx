@@ -24,6 +24,13 @@ const STATUS_BADGE: Record<string, string> = {
     "bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/20",
   cancelled:
     "bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/20",
+  // Quotations
+  sent: "bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/20",
+  accepted:
+    "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
+  converted:
+    "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
+  expired: "bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/20",
 };
 
 const formatCurrency = (val: number | string | null | undefined) => {
@@ -45,40 +52,51 @@ const formatDate = (val?: string | null) => {
   });
 };
 
-export function PublicInvoiceView() {
+/** The client's page for a shared invoice (/i/<token>) or quotation
+ * (/q/<token>). */
+export function PublicInvoiceView({
+  kind = "invoice",
+}: {
+  kind?: "invoice" | "quotation";
+}) {
   const { token } = useParams<{ token: string }>();
+  const isQuote = kind === "quotation";
+  const noun = isQuote ? "quotation" : "invoice";
+  const Noun = isQuote ? "Quotation" : "Invoice";
+  const base = `${API_URL}/payment/public/${
+    isQuote ? "quotations" : "invoices"
+  }/${token}`;
   const [invoice, setInvoice] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const pdfEndpoint = `${API_URL}/payment/public/invoices/${token}/pdf/`;
+  const pdfEndpoint = `${base}/pdf/`;
 
   useEffect(() => {
     (async () => {
       if (!token) {
-        setError("Invalid invoice link.");
+        setError(`Invalid ${noun} link.`);
         setLoading(false);
         return;
       }
       setLoading(true);
       setError(null);
       try {
-        const metaRes = await axios.get(
-          `${API_URL}/payment/public/invoices/${token}/`,
-        );
+        const metaRes = await axios.get(`${base}/`);
         setInvoice(metaRes.data);
       } catch (err: any) {
         if (err?.response?.status === 404) {
-          setError("This invoice link is invalid or no longer available.");
+          setError(`This ${noun} link is invalid or no longer available.`);
         } else {
-          setError("Unable to load invoice. Please try again shortly.");
+          setError(`Unable to load the ${noun}. Please try again shortly.`);
         }
       } finally {
         setLoading(false);
       }
     })();
-  }, [token]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, kind]);
 
   const handleDownload = async () => {
     if (!token || downloading) return;
@@ -94,7 +112,10 @@ export function PublicInvoiceView() {
       link.href = url;
       link.setAttribute(
         "download",
-        `invoice_${invoice?.invoice_number || "document"}.pdf`,
+        `${noun}_${
+          (isQuote ? invoice?.quotation_number : invoice?.invoice_number) ||
+          "document"
+        }.pdf`,
       );
       document.body.appendChild(link);
       link.click();
@@ -112,7 +133,7 @@ export function PublicInvoiceView() {
       <div className="min-h-screen bg-[var(--bg-app)] flex flex-col items-center justify-center p-6 text-center">
         <Loader2 className="w-10 h-10 text-brand-primary animate-spin mb-4" />
         <p className="text-sm font-medium text-[var(--text-muted)]">
-          Loading invoice...
+          Loading {noun}...
         </p>
       </div>
     );
@@ -126,10 +147,10 @@ export function PublicInvoiceView() {
             <AlertCircle className="w-7 h-7" />
           </div>
           <h1 className="text-xl font-bold text-[var(--text-main)] mb-2">
-            Invoice Unavailable
+            {Noun} Unavailable
           </h1>
           <p className="text-sm text-[var(--text-muted)]">
-            {error || "This invoice could not be found."}
+            {error || `This ${noun} could not be found.`}
           </p>
         </div>
       </div>
@@ -137,6 +158,7 @@ export function PublicInvoiceView() {
   }
 
   const sym = invoice.currency_symbol || "$";
+  const number = isQuote ? invoice.quotation_number : invoice.invoice_number;
   const primaryColor = invoice.organization_primary_color || "#07294C";
   const statusCls =
     STATUS_BADGE[invoice.status] ||
@@ -144,7 +166,8 @@ export function PublicInvoiceView() {
   const statusLabel = (invoice.status || "issued").replace(/_/g, " ");
   const bank = invoice.show_bank_details ? invoice.bank_account_details : null;
   const total = Number(invoice.total_amount) || 0;
-  const paid = Number(invoice.amount_paid) || 0;
+  // A quotation has nothing paid on it.
+  const paid = isQuote ? 0 : Number(invoice.amount_paid) || 0;
   const balance = Math.max(total - paid, 0);
 
   return (
@@ -170,7 +193,7 @@ export function PublicInvoiceView() {
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-sm sm:text-base font-bold text-[var(--text-main)] truncate">
-                  {invoice.organization_name || "Invoice"}
+                  {invoice.organization_name || Noun}
                 </h1>
                 <span
                   className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${statusCls}`}
@@ -179,7 +202,7 @@ export function PublicInvoiceView() {
                 </span>
               </div>
               <p className="text-xs text-[var(--text-muted)] truncate">
-                {invoice.invoice_number}
+                {number}
                 {invoice.title ? ` · ${invoice.title}` : ""}
               </p>
             </div>
@@ -214,7 +237,7 @@ export function PublicInvoiceView() {
       </header>
 
       <main className="max-w-5xl mx-auto px-4 sm:px-6 pt-6 space-y-6">
-        {/* Responsive Invoice Card */}
+        {/* Responsive document card */}
         <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-soft)] shadow-sm overflow-hidden">
           {/* Header Banner */}
           <div className="p-6 sm:p-8 border-b border-[var(--border-soft)] flex flex-col sm:flex-row sm:items-start justify-between gap-6">
@@ -241,10 +264,10 @@ export function PublicInvoiceView() {
 
             <div className="sm:text-right space-y-1">
               <p className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                Invoice
+                {Noun}
               </p>
               <p className="text-xl font-black text-[var(--text-main)]">
-                {invoice.invoice_number}
+                {number}
               </p>
               <div className="flex sm:justify-end flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--text-muted)] pt-1">
                 {formatDate(invoice.issue_date) && (
@@ -255,6 +278,9 @@ export function PublicInvoiceView() {
                 )}
                 {formatDate(invoice.due_date) && (
                   <span>Due {formatDate(invoice.due_date)}</span>
+                )}
+                {formatDate(invoice.expiry_date) && (
+                  <span>Valid until {formatDate(invoice.expiry_date)}</span>
                 )}
                 {formatDate(invoice.event_date) && (
                   <span>Event {formatDate(invoice.event_date)}</span>

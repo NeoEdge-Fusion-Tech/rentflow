@@ -9,6 +9,8 @@ import {
   checkBookingTime,
 } from "../components/OpeningHours";
 import { describePeriods, hirePeriods } from "../utils";
+import { phoneProblem } from "../utils/phone";
+import { copyText } from "../utils/shareLink";
 
 // datetime-local values are wall-clock times in the customer's own zone.
 const toInstant = (value: string) => (value ? new Date(value).getTime() : NaN);
@@ -68,6 +70,7 @@ export function PublicRentalCheckout() {
     booking_id: number;
     reply_by_text: string;
     emailed: boolean;
+    link_token?: string;
   } | null>(null);
   const [settings, setSettings] = useState<any>(null);
 
@@ -162,6 +165,7 @@ export function PublicRentalCheckout() {
   const missing = [
     !formData.contact_name.trim() && "your name",
     !formData.contact_phone.trim() && "a phone number",
+    phoneProblem(formData.contact_phone) && "a real phone number",
     !setupDateTime && "when the hire starts",
     !setDownDateTime && "when it ends",
     (dateErrors.setup_date || dateErrors.set_down_date || eventError) &&
@@ -265,6 +269,11 @@ export function PublicRentalCheckout() {
               ? "We've emailed you a private link to follow your booking."
               : `${shopName} will contact you by phone or WhatsApp.`}
           </p>
+          {sent.link_token && (
+            <BookingLinkBox
+              link={`${window.location.origin}/b/${sent.link_token}`}
+            />
+          )}
           <button
             onClick={() => navigate(`/public/store/${storeIdentifier}`)}
             className="w-full py-3 bg-brand-primary text-[var(--text-on-brand)] rounded-xl font-bold hover:opacity-90 transition-opacity"
@@ -343,6 +352,11 @@ export function PublicRentalCheckout() {
                       className="w-full border border-[var(--border-soft)] rounded-xl p-3 outline-none text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:border-brand-primary focus:ring-1 focus:ring-brand-primary transition-all bg-[var(--bg-app)]"
                       placeholder="0801 234 5678"
                     />
+                    {phoneProblem(formData.contact_phone) && (
+                      <p className="mt-1 text-xs font-medium text-rose-600">
+                        {phoneProblem(formData.contact_phone)}
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-[var(--text-main)] mb-1">
@@ -722,6 +736,41 @@ export function PublicRentalCheckout() {
             </div>
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** The customer's private booking link, to keep (fix list 10). */
+function BookingLinkBox({ link }: { link: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="mb-6 text-left">
+      <p className="text-sm font-bold text-[var(--text-main)] mb-1">
+        Your booking link
+      </p>
+      <p className="text-xs text-[var(--text-muted)] mb-2">
+        Keep it to follow, agree to or cancel your booking. Anyone with the link
+        can see it, so don't share it.
+      </p>
+      <div className="flex gap-2">
+        <input
+          readOnly
+          value={link}
+          onFocus={(e) => e.target.select()}
+          className="flex-1 min-w-0 border border-[var(--border-soft)] rounded-xl px-3 py-2 text-xs bg-[var(--bg-app)] text-[var(--text-main)]"
+        />
+        <button
+          type="button"
+          onClick={async () => {
+            await copyText(link);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
+          }}
+          className="px-4 py-2 rounded-xl border border-[var(--border-soft)] text-sm font-bold text-[var(--text-main)] hover:border-brand-primary"
+        >
+          {copied ? "Copied" : "Copy"}
+        </button>
       </div>
     </div>
   );

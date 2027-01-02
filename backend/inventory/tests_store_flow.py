@@ -249,6 +249,21 @@ class StoreFlowTests(KitTestCase):
         # Kept at most the deposit (7,500 of 10,000 paid).
         self.assertEqual(booking.refund_due, Decimal("2500"))
 
+        # Fix list 7: once the refund is paid only the kept part counts, as
+        # revenue and as cash collected.
+        res = self.api.post(f"/api/inventory/bookings/{booking.pk}/refund-paid/")
+        self.assertEqual(res.status_code, 200, res.data)
+        from analytics.views import money_totals
+        from reports.builders import year_period
+
+        totals = money_totals(self.org, year_period(self.org, self.start.year))
+        now_totals = money_totals(self.org, year_period(self.org, timezone.now().year))
+        if self.start.year == timezone.now().year:
+            self.assertEqual(totals["revenue"], Decimal("7500"))
+            self.assertEqual(totals["collected"], Decimal("7500"))
+        else:
+            self.assertEqual(totals["revenue"] + now_totals["revenue"], Decimal("7500"))
+
     def test_free_booking_limit_counts_only_agreed(self, _send):
         for i in range(3):
             self.send_request(email=f"c{i}@example.com", phone=f"0801000000{i}")

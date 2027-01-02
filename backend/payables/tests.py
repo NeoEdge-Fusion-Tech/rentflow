@@ -62,7 +62,13 @@ class PayablesTestCase(TestCase):
     def general_expense(self, by, amount="1000", **extra):
         res = self.api(by).post(
             "/api/payment/general-expenses/",
-            {"expense_type": "item", "name": "Fuel", "amount": amount, **extra},
+            {
+                "expense_type": "item",
+                "name": "Fuel",
+                "amount": amount,
+                "date": "2026-06-01",
+                **extra,
+            },
             format="json",
         )
         self.assertEqual(res.status_code, 201, res.data)
@@ -74,8 +80,10 @@ class PayablesTestCase(TestCase):
             {
                 "event": self.event.pk,
                 "expense_type": "item",
+                "date": "2026-06-01",
                 "name": "Chairs",
                 "amount": amount,
+                "date": "2026-06-01",
                 **extra,
             },
             format="json",
@@ -110,6 +118,7 @@ class FundingTests(PayablesTestCase):
             "/api/payment/general-expenses/",
             {
                 "expense_type": "item",
+                "date": "2026-06-01",
                 "name": "Fuel",
                 "amount": "10",
                 "funding_source": "paid_by_other",
@@ -135,6 +144,7 @@ class FundingTests(PayablesTestCase):
             {
                 "event": self.event.pk,
                 "expense_type": "vendor",
+                "date": "2026-06-01",
                 "vendor": self.vendor.pk,
                 "name": "x",
                 "amount": "10",
@@ -153,6 +163,7 @@ class FundingTests(PayablesTestCase):
             {
                 "event": self.event.pk,
                 "expense_type": "item",
+                "date": "2026-06-01",
                 "name": "x",
                 "amount": "10",
                 "funding_source": "on_credit",
@@ -176,6 +187,7 @@ class FundingTests(PayablesTestCase):
             "/api/payment/general-expenses/",
             {
                 "expense_type": "item",
+                "date": "2026-06-01",
                 "name": "x",
                 "amount": "10",
                 "funding_source": "paid_by_other",
@@ -192,6 +204,7 @@ class FundingTests(PayablesTestCase):
             "/api/payment/general-expenses/",
             {
                 "expense_type": "item",
+                "date": "2026-06-01",
                 "name": "x",
                 "amount": "10",
                 "funding_source": "paid_by_other",

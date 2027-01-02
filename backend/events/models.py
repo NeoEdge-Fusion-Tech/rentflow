@@ -25,6 +25,14 @@ class Event(models.Model):
     status = models.CharField(max_length=20, choices=status_choices, default="planned")
     start_date = models.DateField(blank=True, null=True)
     end_date = models.DateField(blank=True, null=True)
+    # Who the project is for (fix list 6). Optional.
+    client = models.ForeignKey(
+        "users.Client",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="events",
+    )
 
     invoices = models.ManyToManyField(
         "payment.Invoice",
@@ -50,6 +58,16 @@ class Event(models.Model):
 
     def __str__(self):
         return self.name
+
+    def default_expense_date(self):
+        """An expense's date when none is chosen: the project's end date once
+        it has ended, else today (fix list 5)."""
+        from django.utils import timezone
+
+        today = timezone.localdate()
+        if self.end_date and self.end_date < today:
+            return self.end_date
+        return today
 
 
 class ExpenseLineItem(FundedExpense):
@@ -84,6 +102,11 @@ class ExpenseLineItem(FundedExpense):
     )
     description = models.TextField(blank=True, null=True)
     date = models.DateField(blank=True, null=True)
+    # This expense's own split, before the event (0-100), instead of the
+    # vendor's terms (fix list 4). Empty: the vendor's terms.
+    before_event_percentage_set = models.DecimalField(
+        max_digits=7, decimal_places=4, null=True, blank=True
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     created_by = models.ForeignKey(
@@ -97,14 +120,19 @@ class ExpenseLineItem(FundedExpense):
     @property
     def before_event_payment_percentage(self):
         if self.expense_type == "vendor" and self.vendor:
+            if self.before_event_percentage_set is not None:
+                return float(self.before_event_percentage_set)
             return self.vendor.effective_before_event_payment_percentage
         return None
 
     @property
     def after_event_payment_percentage(self):
-        if self.expense_type == "vendor" and self.vendor:
-            return self.vendor.effective_after_event_payment_percentage
-        return None
+        before = self.before_event_payment_percentage
+        if before is None:
+            return None
+        if self.before_event_percentage_set is not None:
+            return 100 - float(before)
+        return self.vendor.effective_after_event_payment_percentage
 
     @property
     def before_event_amount(self):
@@ -131,8 +159,9 @@ class ExpenseLineItem(FundedExpense):
     def save(self, *args, **kwargs):
         if self.event_id and not self.organization_id:
             self.organization = self.event.organization
-        if self.expense_type == "vendor" and self.vendor_id:
-            self.name = self.vendor.service
+        # "What is it for?" is optional once "Paid to" is filled (fix list 2).
+        if self.vendor_id and not (self.name or "").strip():
+            self.name = self.vendor.service or self.vendor.business_name
         super().save(*args, **kwargs)
 
 

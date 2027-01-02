@@ -119,7 +119,8 @@ class MoneyFigureTests(KitTestCase):
         copy = ExpenseLineItem.objects.get(event=new)
         self.assertEqual(copy.amount, 0)
         self.assertEqual(copy.planned_amount, Decimal("35000"))
-        self.assertIsNone(copy.date)
+        # Dated like a new expense on the project (fix list 5).
+        self.assertIsNotNone(copy.date)
         res = self.api.post(
             f"/api/events/expenses/{copy.pk}/confirm/", {}, format="json"
         )

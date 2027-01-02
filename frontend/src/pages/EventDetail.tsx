@@ -1,5 +1,10 @@
 import React, { useState, useEffect } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import {
+  Link,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router-dom";
 import {
   ArrowLeft,
   TrendingUp,
@@ -9,7 +14,9 @@ import {
   Edit2,
   X,
   ListChecks,
-  ArrowUpRight,
+  LayoutDashboard,
+  Wallet,
+  MessageSquare,
   Building2,
   Mail,
   Phone,
@@ -31,6 +38,17 @@ import {
   FeedbackService,
   PROOF_MAX_BYTES,
 } from "../api";
+import {
+  ExpenseFields,
+  type ExpenseFormValues,
+  emptyExpenseForm,
+  expenseFormFrom,
+  expensePayload,
+  expenseProblem,
+  defaultExpenseDate,
+} from "../components/ExpenseFields";
+import { Linkify } from "../components/Linkify";
+import { UndatedNote } from "../components/UndatedNote";
 import { ActionMenu } from "../components/ActionMenu";
 import { AttachmentsModal } from "../components/AttachmentsPanel";
 import {
@@ -54,6 +72,35 @@ import {
 } from "../components/payables/FundingPicker";
 import type { FundingSource } from "../types";
 import { InvoiceMultiSelect } from "../components/InvoiceMultiSelect";
+import { ViewProof } from "../components/ViewProof";
+import {
+  ProjectClientField,
+  clientFromInvoices,
+} from "../components/ProjectClientField";
+import { clientName } from "../utils/clientName";
+import { TaskChecklistPanel } from "../components/TaskChecklistPanel";
+import {
+  ProjectTaskStrip,
+  summarizeTasks,
+} from "../components/ProjectTaskProgress";
+
+type ProjectTab = "overview" | "tasks" | "money" | "feedback";
+const PROJECT_TABS: { key: ProjectTab; label: string; icon: any }[] = [
+  { key: "overview", label: "Overview", icon: LayoutDashboard },
+  { key: "tasks", label: "Tasks", icon: ListChecks },
+  { key: "money", label: "Expenses & P&L", icon: Wallet },
+  { key: "feedback", label: "Feedback & reviews", icon: MessageSquare },
+];
+
+const formatProjectDates = (start: string, end?: string | null) => {
+  const f = (d: string) =>
+    new Date(d + "T00:00:00").toLocaleDateString(undefined, {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
+  return end && end !== start ? `${f(start)} – ${f(end)}` : f(start);
+};
 
 export function EventDetail() {
   const { id } = useParams();
@@ -87,17 +134,8 @@ export function EventDetail() {
   const [selectedSourceEvent, setSelectedSourceEvent] = useState<string>("");
   const [isCloningExpense, setIsCloningExpense] = useState(false);
 
-  const [expenseForm, setExpenseForm] = useState({
-    expense_type: "item",
-    vendor: "" as number | string,
-    name: "",
-    amount: 0 as number | string,
-    description: "",
-    date: "",
-    funding_source: "company" as FundingSource,
-    creditor: null as number | null,
-    pay_by: "" as string | null,
-  });
+  const [expenseForm, setExpenseForm] =
+    useState<ExpenseFormValues>(emptyExpenseForm());
 
   // Feedback
   const [projectFeedbacks, setProjectFeedbacks] = useState<any[]>([]);
@@ -117,6 +155,7 @@ export function EventDetail() {
         start_date: res.data.start_date || "",
         end_date: res.data.end_date || "",
         invoices: (res.data.invoices || []).map(String),
+        client: res.data.client ?? null,
       });
     } catch (e) {
       console.error("Failed to fetch event", e);
@@ -134,6 +173,7 @@ export function EventDetail() {
         const exp = list.find((e: any) => String(e.expense_id) === wanted);
         if (exp) openEditExpense(exp);
         searchParams.delete("expense");
+        searchParams.set("tab", "money");
         setSearchParams(searchParams, { replace: true });
       }
     } catch (e) {
@@ -224,17 +264,7 @@ export function EventDetail() {
   // --- Expenses ---
   const openAddExpense = () => {
     setEditingExpense(null);
-    setExpenseForm({
-      expense_type: "item",
-      vendor: "",
-      name: "",
-      amount: 0 as number | string,
-      description: "",
-      date: "",
-      funding_source: "company",
-      creditor: null,
-      pay_by: "",
-    });
+    setExpenseForm(emptyExpenseForm(event));
     setPendingProof([]);
     setIsAddExpenseOpen(true);
   };
@@ -303,15 +333,8 @@ export function EventDetail() {
   const openEditExpense = (expense: any) => {
     setEditingExpense(expense);
     setExpenseForm({
-      expense_type: expense.expense_type,
-      vendor: expense.vendor || "",
-      name: expense.expense_type === "item" ? expense.name : "",
-      amount: parseFloat(expense.amount) || 0,
-      description: expense.description || "",
-      date: expense.date || "",
-      funding_source: expense.funding_source || "company",
-      creditor: expense.creditor ?? null,
-      pay_by: expense.pay_by || "",
+      ...expenseFormFrom(expense),
+      date: expense.date || defaultExpenseDate(event),
     });
     setPendingProof([]);
     setIsAddExpenseOpen(true);
@@ -324,22 +347,7 @@ export function EventDetail() {
       setIsExpenseSaving(true);
       const payload = {
         event: parseInt(id),
-        expense_type: expenseForm.expense_type,
-        vendor:
-          expenseForm.expense_type === "vendor"
-            ? parseInt(String(expenseForm.vendor))
-            : null,
-        name:
-          expenseForm.expense_type === "item" ? expenseForm.name : undefined,
-        amount: expenseForm.amount,
-        description: expenseForm.description,
-        date: expenseForm.date || null,
-        funding_source: expenseForm.funding_source,
-        creditor: expenseForm.creditor,
-        pay_by:
-          expenseForm.funding_source === "company"
-            ? null
-            : expenseForm.pay_by || null,
+        ...expensePayload(expenseForm, true),
       };
       const saved = editingExpense
         ? (await ExpenseService.update(editingExpense.expense_id, payload)).data
@@ -492,6 +500,17 @@ export function EventDetail() {
   };
 
   const [qrSheetFor, setQrSheetFor] = useState<any | null>(null);
+  const tab = (
+    PROJECT_TABS.some((t) => t.key === searchParams.get("tab"))
+      ? searchParams.get("tab")
+      : "overview"
+  ) as ProjectTab;
+  const setTab = (t: ProjectTab) => {
+    const next = new URLSearchParams(searchParams);
+    if (t === "overview") next.delete("tab");
+    else next.set("tab", t);
+    setSearchParams(next, { replace: true });
+  };
 
   const copyPublicLink = (publicId: string) => {
     const url = `${window.location.origin}/f/${publicId}`;
@@ -524,8 +543,10 @@ export function EventDetail() {
             <h1 className="text-2xl font-bold text-[var(--text-main)]">
               {event.name}
             </h1>
-            <p className="text-[var(--text-muted)] text-sm capitalize">
-              {event.status}
+            <p className="text-[var(--text-muted)] text-sm">
+              <span className="capitalize">{event.status}</span>
+              {event.start_date &&
+                ` · ${formatProjectDates(event.start_date, event.end_date)}`}
               {event.invoices_data && event.invoices_data.length > 0
                 ? ` · Linked to ${event.invoices_data.length} invoice${
                     event.invoices_data.length === 1 ? "" : "s"
@@ -536,13 +557,6 @@ export function EventDetail() {
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <button
-            onClick={() => navigate(`/task-checklist?event=${id}`)}
-            className="flex items-center gap-2 px-4 py-2.5 bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] font-bold rounded-xl hover:bg-[var(--bg-app)] transition-colors text-sm"
-          >
-            <ListChecks className="w-4 h-4" /> Task Checklist{" "}
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
-          <button
             onClick={() => setIsEditOpen(true)}
             className="flex items-center gap-2 px-4 py-2.5 bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] font-bold rounded-xl hover:bg-[var(--bg-app)] transition-colors text-sm"
           >
@@ -551,245 +565,438 @@ export function EventDetail() {
         </div>
       </div>
 
-      {/* Client details (from the linked invoice) */}
-      {event.client_details && (
-        <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-soft)] p-5">
-          <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-3">
-            Client
-          </p>
-          <div className="flex flex-col sm:flex-row sm:items-center gap-x-6 gap-y-2">
-            <div className="flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-[var(--text-muted)]" />
-              <span className="font-bold text-[var(--text-main)]">
-                {event.client_details.business_name}
-              </span>
-            </div>
-            {event.client_details.contact_name && (
-              <div className="flex items-center gap-2 text-sm text-[var(--text-muted)]">
-                <User className="w-4 h-4" />
-                {event.client_details.contact_name}
-              </div>
-            )}
-            {(event.client_details.email ||
-              event.client_details.contact_email) && (
-              <div className="flex items-center gap-2 text-sm text-[var(--text-muted)]">
-                <Mail className="w-4 h-4" />
-                {event.client_details.email ||
-                  event.client_details.contact_email}
-              </div>
-            )}
-            {(event.client_details.phone_number ||
-              event.client_details.contact_phone) && (
-              <div className="flex items-center gap-2 text-sm text-[var(--text-muted)]">
-                <Phone className="w-4 h-4" />
-                {event.client_details.phone_number ||
-                  event.client_details.contact_phone}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+      <ProjectTaskStrip progress={event.tasks} onOpen={() => setTab("tasks")} />
 
-      {/* Summary cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        <div className="bg-[var(--bg-surface)] p-5 rounded-2xl border border-[var(--border-soft)] shadow-sm">
-          <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
-            Revenue
-          </p>
-          <p className="text-xl font-black text-[var(--text-main)]">
-            <RevenueDisplay
-              amount={`${defaultCurrencySymbol}${formatCurrency(
-                event.revenue,
-              )}`}
-            />
-          </p>
-        </div>
-        <div className="bg-[var(--bg-surface)] p-5 rounded-2xl border border-[var(--border-soft)] shadow-sm">
-          <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
-            Total Expenses
-          </p>
-          <p className="text-xl font-black text-[var(--text-main)]">
-            <RevenueDisplay
-              amount={`${defaultCurrencySymbol}${formatCurrency(
-                event.total_expenses,
-              )}`}
-            />
-          </p>
-        </div>
-        <div className="bg-[var(--bg-surface)] p-5 rounded-2xl border border-[var(--border-soft)] shadow-sm">
-          <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
-            {isProfit ? "Profit" : "Loss"}
-          </p>
-          <p
-            className={cn(
-              "text-xl font-black flex items-center gap-1.5",
-              isProfit ? "text-emerald-500" : "text-rose-500",
-            )}
-          >
-            {isProfit ? (
-              <TrendingUp className="w-4 h-4 shrink-0" />
-            ) : (
-              <TrendingDown className="w-4 h-4 shrink-0" />
-            )}
-            <RevenueDisplay
-              amount={`${defaultCurrencySymbol}${formatCurrency(
-                Math.abs(profit),
-              )}`}
-            />
-          </p>
-          {/* Profit counts what was invoiced, paid or not. */}
-          {Number(event.amount_unpaid) > 0 && (
-            <div className="mt-1 flex items-center gap-1 text-xs font-bold text-amber-600">
-              <RevenueDisplay
-                hideToggle
-                className="inline-flex"
-                amount={`${defaultCurrencySymbol}${formatCurrency(
-                  event.amount_unpaid,
-                )}`}
-              />
-              still unpaid
-            </div>
-          )}
-        </div>
+      {/* Tabs: the project's overview, its tasks, its money, its feedback. */}
+      <div
+        role="tablist"
+        className="flex gap-1 p-1 bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-2xl overflow-x-auto"
+      >
+        {PROJECT_TABS.map((t) => {
+          const count =
+            t.key === "tasks"
+              ? event.tasks?.open
+              : t.key === "money"
+                ? expenses.length
+                : t.key === "feedback"
+                  ? projectFeedbacks.length
+                  : 0;
+          return (
+            <button
+              key={t.key}
+              role="tab"
+              aria-selected={tab === t.key}
+              onClick={() => setTab(t.key)}
+              className={cn(
+                "flex-1 min-w-fit flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold whitespace-nowrap transition-colors",
+                tab === t.key
+                  ? "bg-brand-primary text-white shadow-sm"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)]",
+              )}
+            >
+              <t.icon className="w-4 h-4" />
+              {t.label}
+              {!!count && (
+                <span
+                  className={cn(
+                    "px-1.5 py-0.5 rounded-md text-[10px]",
+                    tab === t.key
+                      ? "bg-white/20"
+                      : t.key === "tasks" && event.tasks?.late
+                        ? "bg-rose-500/15 text-rose-600"
+                        : "bg-[var(--bg-app)]",
+                  )}
+                >
+                  {count}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Invoices */}
-      <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-soft)] p-6 mt-6">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="font-bold text-[var(--text-main)] text-sm uppercase tracking-wider">
-            Invoices
-          </h3>
-          {linkIds === null && (
-            <button
-              onClick={() =>
-                setLinkIds((event.invoices || []).map((v: any) => String(v)))
-              }
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-black text-[var(--text-main)] bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl hover:bg-[var(--bg-surface)] transition-colors shadow-sm"
+      {tab === "overview" && (
+        <>
+          {/* The project's client (or the linked invoice's): opens the client. */}
+          {event.client_details && (
+            <Link
+              to={`/clients?client=${event.client_details.client_id}`}
+              className="block bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-soft)] p-5 hover:border-brand-primary/50 transition-colors"
             >
-              <Link2 className="w-3 h-3" />
-              {event.invoices_data?.length
-                ? "Manage invoices"
-                : "Link invoices"}
-            </button>
-          )}
-        </div>
-        {linkIds !== null && (
-          <div className="mb-4 space-y-3">
-            <InvoiceMultiSelect
-              invoices={invoices}
-              value={linkIds}
-              onChange={setLinkIds}
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setLinkIds(null)}
-                disabled={isLinkSaving}
-                className="px-4 py-2 text-sm font-bold text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={saveLinkedInvoices}
-                disabled={isLinkSaving}
-                className="px-4 py-2 text-sm font-bold rounded-xl bg-brand-primary text-[var(--text-on-brand)] hover:opacity-90 transition-opacity disabled:opacity-60"
-              >
-                {isLinkSaving ? "Saving…" : "Save invoices"}
-              </button>
-            </div>
-          </div>
-        )}
-        {linkIds !== null ? null : !event.invoices_data ||
-          event.invoices_data.length === 0 ? (
-          <div className="text-center py-10 text-[var(--text-muted)] bg-[var(--bg-app)] rounded-xl border border-dashed border-[var(--border-soft)]">
-            No invoices linked.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {event.invoices_data.map((inv: any) => (
-              <div
-                key={inv.invoice_id}
-                onClick={() => navigate(`/invoices/${inv.invoice_id}`)}
-                className="p-4 border border-[var(--border-soft)] rounded-xl bg-[var(--bg-app)] shadow-sm cursor-pointer hover:border-brand-primary/50 transition-colors"
-              >
-                <div className="flex justify-between items-center mb-1">
-                  <h4 className="font-bold text-[var(--text-main)] truncate">
-                    {inv.invoice_number}
-                  </h4>
-                  <span className="text-sm font-bold text-[var(--text-main)]">
-                    <RevenueDisplay
-                      amount={`${defaultCurrencySymbol}${formatCurrency(
-                        inv.total_amount,
-                      )}`}
-                    />
+              <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-3">
+                Client
+              </p>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-x-6 gap-y-2">
+                <div className="flex items-center gap-2">
+                  <Building2 className="w-4 h-4 text-[var(--text-muted)]" />
+                  <span className="font-bold text-[var(--text-main)]">
+                    {event.client_name || clientName(event.client_details)}
                   </span>
                 </div>
+                {event.client_details.contact_name && (
+                  <div className="flex items-center gap-2 text-sm text-[var(--text-muted)]">
+                    <User className="w-4 h-4" />
+                    {event.client_details.contact_name}
+                  </div>
+                )}
+                {(event.client_details.email ||
+                  event.client_details.contact_email) && (
+                  <div className="flex items-center gap-2 text-sm text-[var(--text-muted)]">
+                    <Mail className="w-4 h-4" />
+                    {event.client_details.email ||
+                      event.client_details.contact_email}
+                  </div>
+                )}
+                {(event.client_details.phone_number ||
+                  event.client_details.contact_phone) && (
+                  <div className="flex items-center gap-2 text-sm text-[var(--text-muted)]">
+                    <Phone className="w-4 h-4" />
+                    {event.client_details.phone_number ||
+                      event.client_details.contact_phone}
+                  </div>
+                )}
               </div>
-            ))}
-          </div>
-        )}
-      </div>
+            </Link>
+          )}
 
-      {/* Profit & Loss */}
-      <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-soft)] p-6">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="font-bold text-[var(--text-main)] text-sm uppercase tracking-wider">
-            Expenses
-          </h3>
-          <div className="flex gap-2">
-            <button
-              onClick={openCloneExpenseModal}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-black text-[var(--text-main)] bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl hover:bg-[var(--bg-surface)] transition-colors shadow-sm"
-            >
-              <Plus className="w-3 h-3" /> Clone from Project
-            </button>
-            <button
-              onClick={openAddExpense}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-black text-white rounded-xl hover:opacity-90 transition-opacity shadow-sm bg-brand-primary"
-            >
-              <Plus className="w-3 h-3" /> Add Expense
-            </button>
+          {/* Summary cards */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="bg-[var(--bg-surface)] p-5 rounded-2xl border border-[var(--border-soft)] shadow-sm">
+              <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
+                Revenue
+              </p>
+              <p className="text-xl font-black text-[var(--text-main)]">
+                <RevenueDisplay
+                  amount={`${defaultCurrencySymbol}${formatCurrency(
+                    event.revenue,
+                  )}`}
+                />
+              </p>
+            </div>
+            <div className="bg-[var(--bg-surface)] p-5 rounded-2xl border border-[var(--border-soft)] shadow-sm">
+              <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
+                Total Expenses
+              </p>
+              <p className="text-xl font-black text-[var(--text-main)]">
+                <RevenueDisplay
+                  amount={`${defaultCurrencySymbol}${formatCurrency(
+                    event.total_expenses,
+                  )}`}
+                />
+              </p>
+            </div>
+            <div className="bg-[var(--bg-surface)] p-5 rounded-2xl border border-[var(--border-soft)] shadow-sm">
+              <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
+                {isProfit ? "Profit" : "Loss"}
+              </p>
+              <p
+                className={cn(
+                  "text-xl font-black flex items-center gap-1.5",
+                  isProfit ? "text-emerald-500" : "text-rose-500",
+                )}
+              >
+                {isProfit ? (
+                  <TrendingUp className="w-4 h-4 shrink-0" />
+                ) : (
+                  <TrendingDown className="w-4 h-4 shrink-0" />
+                )}
+                <RevenueDisplay
+                  amount={`${defaultCurrencySymbol}${formatCurrency(
+                    Math.abs(profit),
+                  )}`}
+                />
+              </p>
+              {/* Profit counts what was invoiced, paid or not. */}
+              {Number(event.amount_unpaid) > 0 && (
+                <div className="mt-1 flex items-center gap-1 text-xs font-bold text-amber-600">
+                  <RevenueDisplay
+                    hideToggle
+                    className="inline-flex"
+                    amount={`${defaultCurrencySymbol}${formatCurrency(
+                      event.amount_unpaid,
+                    )}`}
+                  />
+                  still unpaid
+                </div>
+              )}
+            </div>
           </div>
-        </div>
 
-        {expenses.length === 0 ? (
-          <div className="text-center py-10 text-[var(--text-muted)] bg-[var(--bg-app)] rounded-xl border border-dashed border-[var(--border-soft)]">
-            No expenses logged yet.
+          {/* Invoices */}
+          <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-soft)] p-6 mt-6">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-bold text-[var(--text-main)] text-sm uppercase tracking-wider">
+                Invoices
+              </h3>
+              {linkIds === null && (
+                <button
+                  onClick={() =>
+                    setLinkIds(
+                      (event.invoices || []).map((v: any) => String(v)),
+                    )
+                  }
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-black text-[var(--text-main)] bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl hover:bg-[var(--bg-surface)] transition-colors shadow-sm"
+                >
+                  <Link2 className="w-3 h-3" />
+                  {event.invoices_data?.length
+                    ? "Manage invoices"
+                    : "Link invoices"}
+                </button>
+              )}
+            </div>
+            {linkIds !== null && (
+              <div className="mb-4 space-y-3">
+                <InvoiceMultiSelect
+                  invoices={invoices}
+                  value={linkIds}
+                  onChange={setLinkIds}
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    onClick={() => setLinkIds(null)}
+                    disabled={isLinkSaving}
+                    className="px-4 py-2 text-sm font-bold text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={saveLinkedInvoices}
+                    disabled={isLinkSaving}
+                    className="px-4 py-2 text-sm font-bold rounded-xl bg-brand-primary text-[var(--text-on-brand)] hover:opacity-90 transition-opacity disabled:opacity-60"
+                  >
+                    {isLinkSaving ? "Saving…" : "Save invoices"}
+                  </button>
+                </div>
+              </div>
+            )}
+            {linkIds !== null ? null : !event.invoices_data ||
+              event.invoices_data.length === 0 ? (
+              <div className="text-center py-10 text-[var(--text-muted)] bg-[var(--bg-app)] rounded-xl border border-dashed border-[var(--border-soft)]">
+                No invoices linked.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {event.invoices_data.map((inv: any) => (
+                  <div
+                    key={inv.invoice_id}
+                    onClick={() => navigate(`/invoices/${inv.invoice_id}`)}
+                    className="p-4 border border-[var(--border-soft)] rounded-xl bg-[var(--bg-app)] shadow-sm cursor-pointer hover:border-brand-primary/50 transition-colors"
+                  >
+                    <div className="flex justify-between items-center mb-1">
+                      <h4 className="font-bold text-[var(--text-main)] truncate">
+                        {inv.invoice_number}
+                      </h4>
+                      <span className="text-sm font-bold text-[var(--text-main)]">
+                        <RevenueDisplay
+                          amount={`${defaultCurrencySymbol}${formatCurrency(
+                            inv.total_amount,
+                          )}`}
+                        />
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-        ) : (
-          <>
-            <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="text-[var(--text-muted)] text-xs uppercase tracking-wider border-b border-[var(--border-soft)]">
-                    <th className="py-2 pr-4 font-bold">Expense</th>
-                    <th className="py-2 pr-4 font-bold">Type</th>
-                    <th className="py-2 pr-4 font-bold">Date</th>
-                    <th className="py-2 pr-4 font-bold">Description</th>
-                    <th className="py-2 pr-4 font-bold text-right">Amount</th>
-                    <th className="py-2 pr-0 font-bold text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-subtle)]">
+        </>
+      )}
+
+      {tab === "tasks" && (
+        <TaskChecklistPanel
+          eventId={event.event_id}
+          eventName={event.name}
+          startDate={event.start_date}
+          endDate={event.end_date}
+          onTasksChange={(tasks) =>
+            setEvent((prev: any) =>
+              prev ? { ...prev, tasks: summarizeTasks(tasks) } : prev,
+            )
+          }
+        />
+      )}
+
+      {tab === "money" && (
+        <>
+          {/* Profit & Loss */}
+          <div className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-soft)] p-6">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-bold text-[var(--text-main)] text-sm uppercase tracking-wider">
+                Expenses
+              </h3>
+              <div className="flex gap-2">
+                <button
+                  onClick={openCloneExpenseModal}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-black text-[var(--text-main)] bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl hover:bg-[var(--bg-surface)] transition-colors shadow-sm"
+                >
+                  <Plus className="w-3 h-3" /> Clone from Project
+                </button>
+                <button
+                  onClick={openAddExpense}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-black text-white rounded-xl hover:opacity-90 transition-opacity shadow-sm bg-brand-primary"
+                >
+                  <Plus className="w-3 h-3" /> Add Expense
+                </button>
+              </div>
+            </div>
+
+            {expenses.length === 0 ? (
+              <div className="text-center py-10 text-[var(--text-muted)] bg-[var(--bg-app)] rounded-xl border border-dashed border-[var(--border-soft)]">
+                No expenses logged yet.
+              </div>
+            ) : (
+              <>
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="text-[var(--text-muted)] text-xs uppercase tracking-wider border-b border-[var(--border-soft)]">
+                        <th className="py-2 pr-4 font-bold">Expense</th>
+                        <th className="py-2 pr-4 font-bold">Paid to</th>
+                        <th className="py-2 pr-4 font-bold">Date</th>
+                        <th className="py-2 pr-4 font-bold">Description</th>
+                        <th className="py-2 pr-4 font-bold text-right">
+                          Amount
+                        </th>
+                        <th className="py-2 pr-0 font-bold text-right">
+                          Actions
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-subtle)]">
+                      {expenses.map((exp: any) => (
+                        <tr
+                          key={exp.expense_id}
+                          onClick={() => openEditExpense(exp)}
+                          className="cursor-pointer hover:bg-[var(--bg-app)]/50 transition-colors group"
+                        >
+                          <td className="py-3 pr-4 font-bold text-[var(--text-main)] group-hover:text-brand-primary transition-colors">
+                            <div>
+                              <span>{exp.name}</span>
+                              <div className="mt-0.5">
+                                <FundingBadge
+                                  expense={exp}
+                                  currencySymbol={defaultCurrencySymbol}
+                                  onPay={payBack(exp)}
+                                />
+                                <ViewProof url={exp.proof_url} />
+                              </div>
+                              {exp.expense_type === "vendor" &&
+                                (() => {
+                                  const bPct =
+                                    exp.before_event_payment_percentage ??
+                                    exp.vendor_details
+                                      ?.effective_before_event_payment_percentage ??
+                                    exp.vendor_details
+                                      ?.before_event_payment_percentage ??
+                                    70;
+                                  const aPct =
+                                    exp.after_event_payment_percentage ??
+                                    exp.vendor_details
+                                      ?.effective_after_event_payment_percentage ??
+                                    exp.vendor_details
+                                      ?.after_event_payment_percentage ??
+                                    30;
+                                  const bAmt =
+                                    exp.before_event_amount ??
+                                    (Number(exp.amount) * bPct) / 100;
+                                  const aAmt =
+                                    exp.after_event_amount ??
+                                    (Number(exp.amount) * aPct) / 100;
+
+                                  return (
+                                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[11px] font-normal text-[var(--text-muted)]">
+                                      <span>
+                                        Before:{" "}
+                                        <span className="font-semibold text-[var(--text-main)]">
+                                          {defaultCurrencySymbol}
+                                          {formatCurrency(bAmt)}
+                                        </span>{" "}
+                                        ({bPct}%)
+                                      </span>
+                                      <span>•</span>
+                                      <span>
+                                        After:{" "}
+                                        <span className="font-semibold text-[var(--text-main)]">
+                                          {defaultCurrencySymbol}
+                                          {formatCurrency(aAmt)}
+                                        </span>{" "}
+                                        ({aPct}%)
+                                      </span>
+                                    </div>
+                                  );
+                                })()}
+                            </div>
+                          </td>
+                          <td className="py-3 pr-4">
+                            <span className="text-sm text-[var(--text-main)]">
+                              {exp.vendor_details?.business_name || "—"}
+                            </span>
+                          </td>
+                          <td className="py-3 pr-4 text-[var(--text-muted)]">
+                            {exp.date ? (
+                              new Date(exp.date).toLocaleDateString()
+                            ) : (
+                              <UndatedNote
+                                createdAt={exp.created_at}
+                                onFix={() => openEditExpense(exp)}
+                              />
+                            )}
+                          </td>
+                          <td className="py-3 pr-4 text-[var(--text-muted)] max-w-xs truncate">
+                            <Linkify text={exp.description} />
+                          </td>
+                          <td className="py-3 pr-4 text-right font-bold text-[var(--text-main)] flex items-center justify-end">
+                            {exp.planned_amount != null ? (
+                              <span
+                                className="text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5"
+                                title="Copied from another project. Not counted until you confirm it."
+                              >
+                                Planned · last time {defaultCurrencySymbol}
+                                {formatCurrency(exp.planned_amount)}
+                              </span>
+                            ) : (
+                              <RevenueDisplay
+                                amount={`${defaultCurrencySymbol}${formatCurrency(
+                                  exp.amount,
+                                )}`}
+                              />
+                            )}
+                          </td>
+                          <td
+                            className="py-3 pr-0 text-right"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <ActionMenu items={expenseActions(exp)} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="md:hidden divide-y divide-[var(--border-subtle)]">
                   {expenses.map((exp: any) => (
-                    <tr
+                    <div
                       key={exp.expense_id}
                       onClick={() => openEditExpense(exp)}
-                      className="cursor-pointer hover:bg-[var(--bg-app)]/50 transition-colors group"
+                      className="p-4 cursor-pointer hover:bg-[var(--bg-app)] transition-colors group"
                     >
-                      <td className="py-3 pr-4 font-bold text-[var(--text-main)] group-hover:text-brand-primary transition-colors">
+                      <div className="flex items-start justify-between gap-3 mb-2">
                         <div>
-                          <span>
-                            {exp.expense_type === "vendor"
-                              ? exp.vendor_details?.business_name || exp.name
-                              : exp.name}
-                          </span>
-                          <div className="mt-0.5">
-                            <FundingBadge
-                              expense={exp}
-                              currencySymbol={defaultCurrencySymbol}
-                              onPay={payBack(exp)}
-                            />
-                          </div>
+                          <p className="font-bold text-[var(--text-main)] text-sm group-hover:text-brand-primary transition-colors">
+                            {exp.name}
+                          </p>
+                          <FundingBadge
+                            expense={exp}
+                            currencySymbol={defaultCurrencySymbol}
+                            onPay={payBack(exp)}
+                          />
+                          <ViewProof url={exp.proof_url} />
+                          {exp.vendor_details?.business_name && (
+                            <p className="mt-1 text-xs text-[var(--text-muted)]">
+                              Paid to {exp.vendor_details.business_name}
+                            </p>
+                          )}
                           {exp.expense_type === "vendor" &&
                             (() => {
                               const bPct =
@@ -814,200 +1021,88 @@ export function EventDetail() {
                                 (Number(exp.amount) * aPct) / 100;
 
                               return (
-                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[11px] font-normal text-[var(--text-muted)]">
-                                  <span>
-                                    Before:{" "}
+                                <div className="mt-1.5 text-xs text-[var(--text-muted)] space-y-0.5">
+                                  <p>
+                                    Before ({bPct}%):{" "}
                                     <span className="font-semibold text-[var(--text-main)]">
                                       {defaultCurrencySymbol}
                                       {formatCurrency(bAmt)}
-                                    </span>{" "}
-                                    ({bPct}%)
-                                  </span>
-                                  <span>•</span>
-                                  <span>
-                                    After:{" "}
+                                    </span>
+                                  </p>
+                                  <p>
+                                    After ({aPct}%):{" "}
                                     <span className="font-semibold text-[var(--text-main)]">
                                       {defaultCurrencySymbol}
                                       {formatCurrency(aAmt)}
-                                    </span>{" "}
-                                    ({aPct}%)
-                                  </span>
+                                    </span>
+                                  </p>
                                 </div>
                               );
                             })()}
                         </div>
-                      </td>
-                      <td className="py-3 pr-4">
-                        <span
-                          className={cn(
-                            "px-2 py-0.5 rounded-full text-[10px] font-bold uppercase",
-                            exp.expense_type === "vendor"
-                              ? "bg-blue-500/10 text-blue-500"
-                              : "bg-[var(--bg-app)] text-[var(--text-muted)]",
+                        <div className="text-right shrink-0">
+                          <p className="font-bold text-[var(--text-main)] flex items-center justify-end">
+                            {exp.planned_amount != null ? (
+                              <span
+                                className="text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5"
+                                title="Copied from another project. Not counted until you confirm it."
+                              >
+                                Planned · last time {defaultCurrencySymbol}
+                                {formatCurrency(exp.planned_amount)}
+                              </span>
+                            ) : (
+                              <RevenueDisplay
+                                amount={`${defaultCurrencySymbol}${formatCurrency(
+                                  exp.amount,
+                                )}`}
+                              />
+                            )}
+                          </p>
+                        </div>
+                      </div>
+                      <p className="text-xs text-[var(--text-muted)] mb-2">
+                        <Linkify text={exp.description} />
+                      </p>
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs text-[var(--text-muted)]">
+                          {exp.date ? (
+                            new Date(exp.date).toLocaleDateString()
+                          ) : (
+                            <UndatedNote
+                              createdAt={exp.created_at}
+                              onFix={() => openEditExpense(exp)}
+                            />
                           )}
-                        >
-                          {exp.expense_type}
                         </span>
-                      </td>
-                      <td className="py-3 pr-4 text-[var(--text-muted)]">
-                        {exp.date
-                          ? new Date(exp.date).toLocaleDateString()
-                          : "—"}
-                      </td>
-                      <td className="py-3 pr-4 text-[var(--text-muted)] max-w-xs truncate">
-                        {exp.description || "—"}
-                      </td>
-                      <td className="py-3 pr-4 text-right font-bold text-[var(--text-main)] flex items-center justify-end">
-                        {exp.planned_amount != null ? (
-                          <span
-                            className="text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5"
-                            title="Copied from another project. Not counted until you confirm it."
-                          >
-                            Planned · last time {defaultCurrencySymbol}
-                            {formatCurrency(exp.planned_amount)}
-                          </span>
-                        ) : (
-                          <RevenueDisplay
-                            amount={`${defaultCurrencySymbol}${formatCurrency(
-                              exp.amount,
-                            )}`}
-                          />
-                        )}
-                      </td>
-                      <td
-                        className="py-3 pr-0 text-right"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <ActionMenu items={expenseActions(exp)} />
-                      </td>
-                    </tr>
+                        <div onClick={(e) => e.stopPropagation()}>
+                          <ActionMenu items={expenseActions(exp)} />
+                        </div>
+                      </div>
+                    </div>
                   ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="md:hidden divide-y divide-[var(--border-subtle)]">
-              {expenses.map((exp: any) => (
-                <div
-                  key={exp.expense_id}
-                  onClick={() => openEditExpense(exp)}
-                  className="p-4 cursor-pointer hover:bg-[var(--bg-app)] transition-colors group"
-                >
-                  <div className="flex items-start justify-between gap-3 mb-2">
-                    <div>
-                      <p className="font-bold text-[var(--text-main)] text-sm group-hover:text-brand-primary transition-colors">
-                        {exp.expense_type === "vendor"
-                          ? exp.vendor_details?.business_name || exp.name
-                          : exp.name}
-                      </p>
-                      <FundingBadge
-                        expense={exp}
-                        currencySymbol={defaultCurrencySymbol}
-                        onPay={payBack(exp)}
-                      />
-                      <span
-                        className={cn(
-                          "inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase",
-                          exp.expense_type === "vendor"
-                            ? "bg-blue-500/10 text-blue-500"
-                            : "bg-[var(--bg-app)] text-[var(--text-muted)]",
-                        )}
-                      >
-                        {exp.expense_type}
-                      </span>
-                      {exp.expense_type === "vendor" &&
-                        (() => {
-                          const bPct =
-                            exp.before_event_payment_percentage ??
-                            exp.vendor_details
-                              ?.effective_before_event_payment_percentage ??
-                            exp.vendor_details
-                              ?.before_event_payment_percentage ??
-                            70;
-                          const aPct =
-                            exp.after_event_payment_percentage ??
-                            exp.vendor_details
-                              ?.effective_after_event_payment_percentage ??
-                            exp.vendor_details
-                              ?.after_event_payment_percentage ??
-                            30;
-                          const bAmt =
-                            exp.before_event_amount ??
-                            (Number(exp.amount) * bPct) / 100;
-                          const aAmt =
-                            exp.after_event_amount ??
-                            (Number(exp.amount) * aPct) / 100;
-
-                          return (
-                            <div className="mt-1.5 text-xs text-[var(--text-muted)] space-y-0.5">
-                              <p>
-                                Before ({bPct}%):{" "}
-                                <span className="font-semibold text-[var(--text-main)]">
-                                  {defaultCurrencySymbol}
-                                  {formatCurrency(bAmt)}
-                                </span>
-                              </p>
-                              <p>
-                                After ({aPct}%):{" "}
-                                <span className="font-semibold text-[var(--text-main)]">
-                                  {defaultCurrencySymbol}
-                                  {formatCurrency(aAmt)}
-                                </span>
-                              </p>
-                            </div>
-                          );
-                        })()}
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="font-bold text-[var(--text-main)] flex items-center justify-end">
-                        {exp.planned_amount != null ? (
-                          <span
-                            className="text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5"
-                            title="Copied from another project. Not counted until you confirm it."
-                          >
-                            Planned · last time {defaultCurrencySymbol}
-                            {formatCurrency(exp.planned_amount)}
-                          </span>
-                        ) : (
-                          <RevenueDisplay
-                            amount={`${defaultCurrencySymbol}${formatCurrency(
-                              exp.amount,
-                            )}`}
-                          />
-                        )}
-                      </p>
-                    </div>
-                  </div>
-                  <p className="text-xs text-[var(--text-muted)] mb-2">
-                    {exp.description || "—"}
-                  </p>
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs text-[var(--text-muted)]">
-                      {exp.date ? new Date(exp.date).toLocaleDateString() : "—"}
-                    </span>
-                    <div onClick={(e) => e.stopPropagation()}>
-                      <ActionMenu items={expenseActions(exp)} />
-                    </div>
-                  </div>
                 </div>
-              ))}
-            </div>
-          </>
-        )}
-      </div>
+              </>
+            )}
+          </div>
+        </>
+      )}
 
-      {/* Vendor reviews (punctuality, rating, comment) */}
-      {event && <ProjectVendorReviews event={event} expenses={expenses} />}
+      {tab === "feedback" && (
+        <>
+          {/* Vendor reviews (punctuality, rating, comment) */}
+          {event && <ProjectVendorReviews event={event} expenses={expenses} />}
 
-      {/* Feedback: forms on this project, stats and responses */}
-      <ProjectFeedbackPanel
-        projectFeedbacks={projectFeedbacks}
-        eventName={event?.name}
-        onAttach={() => setIsAttachFeedbackOpen(true)}
-        onCopyLink={copyPublicLink}
-        onPrintQr={setQrSheetFor}
-        onRemove={handleRemoveFeedback}
-      />
+          {/* Feedback: forms on this project, stats and responses */}
+          <ProjectFeedbackPanel
+            projectFeedbacks={projectFeedbacks}
+            eventName={event?.name}
+            onAttach={() => setIsAttachFeedbackOpen(true)}
+            onCopyLink={copyPublicLink}
+            onPrintQr={setQrSheetFor}
+            onRemove={handleRemoveFeedback}
+          />
+        </>
+      )}
 
       {/* Edit Project Modal */}
       {isEditOpen && editForm && (
@@ -1077,6 +1172,7 @@ export function EventDetail() {
                     <input
                       type="date"
                       value={editForm.end_date}
+                      min={editForm.start_date || undefined}
                       onChange={(e) =>
                         setEditForm({ ...editForm, end_date: e.target.value })
                       }
@@ -1101,15 +1197,25 @@ export function EventDetail() {
                     <option value="cancelled">Cancelled</option>
                   </select>
                 </div>
+                <ProjectClientField
+                  value={editForm.client}
+                  onChange={(client) => setEditForm({ ...editForm, client })}
+                />
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-[var(--text-muted)]">
                     Revenue Invoices
                   </label>
                   <InvoiceMultiSelect
                     invoices={invoices}
+                    clientId={editForm.client}
                     value={(editForm.invoices as any[]).map(String)}
                     onChange={(ids) =>
-                      setEditForm({ ...editForm, invoices: ids })
+                      setEditForm({
+                        ...editForm,
+                        invoices: ids,
+                        client:
+                          editForm.client ?? clientFromInvoices(invoices, ids),
+                      })
                     }
                   />
                 </div>
@@ -1159,218 +1265,21 @@ export function EventDetail() {
               className="flex-1 flex flex-col min-h-0 overflow-hidden"
             >
               <div className="p-6 space-y-4 overflow-y-auto flex-1">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setExpenseForm({ ...expenseForm, expense_type: "item" })
-                    }
-                    className={cn(
-                      "py-2.5 rounded-xl border font-bold text-sm transition-colors",
-                      expenseForm.expense_type === "item"
-                        ? "bg-brand-primary text-white border-brand-primary"
-                        : "bg-[var(--bg-app)] text-[var(--text-muted)] border-[var(--border-soft)]",
-                    )}
-                  >
-                    Item
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setExpenseForm({ ...expenseForm, expense_type: "vendor" })
-                    }
-                    className={cn(
-                      "py-2.5 rounded-xl border font-bold text-sm transition-colors",
-                      expenseForm.expense_type === "vendor"
-                        ? "bg-brand-primary text-white border-brand-primary"
-                        : "bg-[var(--bg-app)] text-[var(--text-muted)] border-[var(--border-soft)]",
-                    )}
-                  >
-                    Vendor
-                  </button>
-                </div>
-
-                {expenseForm.expense_type === "vendor" ? (
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-[var(--text-muted)]">
-                      Vendor <span className="text-rose-500">*</span>
-                    </label>
-                    <select
-                      required
-                      value={expenseForm.vendor}
-                      onChange={(e) =>
-                        setExpenseForm({
-                          ...expenseForm,
-                          vendor: e.target.value,
-                        })
-                      }
-                      className="w-full px-4 py-3 bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl outline-none focus:border-brand-primary transition-all"
-                    >
-                      <option value="">Select a vendor...</option>
-                      {vendors.map((v: any) => (
-                        <option key={v.vendor_id} value={v.vendor_id}>
-                          {v.business_name} — {v.service}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-[var(--text-muted)]">
-                      Item Name <span className="text-rose-500">*</span>
-                    </label>
-                    <input
-                      required
-                      type="text"
-                      value={expenseForm.name}
-                      onChange={(e) =>
-                        setExpenseForm({ ...expenseForm, name: e.target.value })
-                      }
-                      placeholder="e.g. Chairs & Tables Rental"
-                      className="w-full px-4 py-3 bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl outline-none focus:border-brand-primary transition-all"
-                    />
-                  </div>
-                )}
-
-                <div className="space-y-2">
-                  <label className="text-sm font-bold text-[var(--text-muted)]">
-                    Amount <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    required
-                    type="number"
-                    step="0.01"
-                    value={expenseForm.amount || ""}
-                    onChange={(e) =>
-                      setExpenseForm({
-                        ...expenseForm,
-                        amount: e.target.value,
-                      })
-                    }
-                    className="w-full px-4 py-3 bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl outline-none focus:border-brand-primary transition-all font-bold"
-                  />
-                </div>
-
-                {expenseForm.expense_type === "vendor" &&
-                  expenseForm.vendor &&
-                  (() => {
-                    const selectedVendor = vendors.find(
-                      (v: any) =>
-                        String(v.vendor_id) === String(expenseForm.vendor),
-                    );
-                    const beforePct =
-                      selectedVendor?.effective_before_event_payment_percentage ??
-                      selectedVendor?.before_event_payment_percentage ??
-                      70;
-                    const afterPct =
-                      selectedVendor?.effective_after_event_payment_percentage ??
-                      selectedVendor?.after_event_payment_percentage ??
-                      30;
-                    const totalAmt = parseFloat(expenseForm.amount) || 0;
-                    const beforeAmt = (totalAmt * beforePct) / 100;
-                    const afterAmt = (totalAmt * afterPct) / 100;
-
-                    return (
-                      <div className="p-4 bg-[var(--bg-app)] rounded-2xl border border-[var(--border-soft)] space-y-3">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5">
-                            <CreditCard className="w-3.5 h-3.5 text-brand-primary" />{" "}
-                            Vendor Payment Terms
-                          </span>
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-brand-primary/10 text-brand-primary">
-                            {selectedVendor?.business_name || "Selected Vendor"}
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-3">
-                          <div className="p-3 bg-[var(--bg-surface)] rounded-xl border border-[var(--border-soft)]">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-medium text-[var(--text-muted)]">
-                                Before Event
-                              </span>
-                              <span className="text-[10px] font-bold text-brand-primary bg-brand-primary/10 px-1.5 py-0.5 rounded">
-                                {beforePct}%
-                              </span>
-                            </div>
-                            <p className="text-base font-bold text-[var(--text-main)] mt-1">
-                              {defaultCurrencySymbol}
-                              {formatCurrency(beforeAmt)}
-                            </p>
-                          </div>
-                          <div className="p-3 bg-[var(--bg-surface)] rounded-xl border border-[var(--border-soft)]">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-medium text-[var(--text-muted)]">
-                                After Event
-                              </span>
-                              <span className="text-[10px] font-bold text-emerald-600 bg-emerald-500/10 px-1.5 py-0.5 rounded">
-                                {afterPct}%
-                              </span>
-                            </div>
-                            <p className="text-base font-bold text-[var(--text-main)] mt-1">
-                              {defaultCurrencySymbol}
-                              {formatCurrency(afterAmt)}
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })()}
-
-                <FundingPicker
-                  value={{
-                    funding_source: expenseForm.funding_source,
-                    creditor: expenseForm.creditor,
-                    pay_by: expenseForm.pay_by,
-                  }}
-                  onChange={(f) => setExpenseForm({ ...expenseForm, ...f })}
+                <ExpenseFields
+                  value={expenseForm}
+                  onChange={setExpenseForm}
+                  vendors={vendors}
+                  onVendorCreated={(v) => setVendors((prev) => [...prev, v])}
+                  project={event}
                   locked={Number(editingExpense?.amount_repaid) > 0}
-                  vendorName={
-                    expenseForm.expense_type === "vendor" && expenseForm.vendor
-                      ? vendors.find(
-                          (v: any) =>
-                            String(v.vendor_id) === String(expenseForm.vendor),
-                        )?.business_name || ""
-                      : null
-                  }
+                  money={(n) => `${defaultCurrencySymbol}${formatCurrency(n)}`}
+                  proof={{
+                    target: "expense",
+                    objectId: editingExpense?.expense_id ?? null,
+                    pending: pendingProof,
+                    onPendingChange: setPendingProof,
+                  }}
                 />
-
-                <ExpenseProof
-                  target="expense"
-                  objectId={editingExpense?.expense_id ?? null}
-                  pending={pendingProof}
-                  onPendingChange={setPendingProof}
-                />
-
-                <div className="space-y-2">
-                  <label className="text-sm font-bold text-[var(--text-muted)]">
-                    Description
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={expenseForm.description}
-                    onChange={(e) =>
-                      setExpenseForm({
-                        ...expenseForm,
-                        description: e.target.value,
-                      })
-                    }
-                    className="w-full px-4 py-3 bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl outline-none focus:border-brand-primary transition-all resize-none"
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <label className="text-sm font-bold text-[var(--text-muted)]">
-                    Date (Optional)
-                  </label>
-                  <input
-                    type="date"
-                    value={expenseForm.date || ""}
-                    onChange={(e) =>
-                      setExpenseForm({ ...expenseForm, date: e.target.value })
-                    }
-                    className="w-full px-4 py-3 bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl outline-none focus:border-brand-primary transition-all"
-                  />
-                </div>
               </div>
 
               <div className="p-6 border-t border-[var(--border-soft)] bg-[var(--bg-surface)] shrink-0 flex gap-3">
@@ -1386,20 +1295,8 @@ export function EventDetail() {
                 </button>
                 <button
                   type="submit"
-                  disabled={
-                    isExpenseSaving ||
-                    !String(expenseForm.amount ?? "").trim() ||
-                    (expenseForm.expense_type === "vendor"
-                      ? !String(expenseForm.vendor ?? "").trim()
-                      : !expenseForm.name?.trim()) ||
-                    (expenseForm.funding_source !== "company" &&
-                      !expenseForm.creditor &&
-                      !(
-                        expenseForm.funding_source === "on_credit" &&
-                        expenseForm.expense_type === "vendor" &&
-                        expenseForm.vendor
-                      ))
-                  }
+                  disabled={isExpenseSaving || !!expenseProblem(expenseForm)}
+                  title={expenseProblem(expenseForm) || undefined}
                   className="px-6 py-2.5 bg-brand-primary text-white font-bold rounded-xl hover:bg-brand-secondary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isExpenseSaving

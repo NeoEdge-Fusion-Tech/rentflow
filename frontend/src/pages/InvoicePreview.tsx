@@ -17,6 +17,7 @@ import {
   ReceiptText,
   Loader2,
   Paperclip,
+  Mail,
 } from "lucide-react";
 import {
   InvoiceService,
@@ -28,12 +29,18 @@ import {
 import { useNotification } from "../context/NotificationContext";
 import { PdfViewerModal } from "../components/PdfViewerModal";
 import { RecordPaymentModal } from "../components/RecordPaymentModal";
+import {
+  ReceiptTarget,
+  SendReceiptModal,
+  latestReceiptTarget,
+} from "../components/SendReceiptModal";
 
 export function InvoicePreview() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { showNotification } = useNotification();
 
+  const [receiptFor, setReceiptFor] = useState<ReceiptTarget | null>(null);
   const [invoice, setInvoice] = useState<any>(null);
   const [org, setOrg] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -352,6 +359,10 @@ export function InvoicePreview() {
         {invoice?.recorded_payments?.length > 0 && (
           <PaymentsPanel
             payments={invoice.recorded_payments}
+            clientEmail={
+              invoice.client_details?.email ||
+              invoice.client_details?.contact_email
+            }
             currencySymbol={currencySymbol}
             formatCurrency={formatCurrency}
             onChanged={async () => {
@@ -478,6 +489,17 @@ export function InvoicePreview() {
         </div>
       )}
 
+      {receiptFor && (
+        <SendReceiptModal
+          target={receiptFor}
+          onClose={() => setReceiptFor(null)}
+          onSent={async () => {
+            const res = await InvoiceService.get(id!);
+            setInvoice(res.data);
+          }}
+        />
+      )}
+
       {/* Record Payment Modal */}
       <RecordPaymentModal
         open={showPaymentModal}
@@ -493,6 +515,14 @@ export function InvoicePreview() {
               : "Payment recorded successfully",
             "success",
           );
+          // Offer to email the client their receipt straight away.
+          setReceiptFor(
+            latestReceiptTarget(
+              res.data,
+              (v) => `${currencySymbol}${formatCurrency(v)}`,
+              true,
+            ),
+          );
         }}
       />
     </>
@@ -501,11 +531,13 @@ export function InvoicePreview() {
 
 function PaymentsPanel({
   payments,
+  clientEmail,
   currencySymbol,
   formatCurrency,
   onChanged,
 }: {
   payments: any[];
+  clientEmail?: string;
   currencySymbol: string;
   formatCurrency: (v: number | string) => string;
   onChanged: () => Promise<void>;
@@ -516,6 +548,7 @@ function PaymentsPanel({
     number: string;
     blob: Blob | null;
   } | null>(null);
+  const [sendFor, setSendFor] = useState<ReceiptTarget | null>(null);
 
   // Show the payment's receipt in-app, generating it first if needed.
   const openReceipt = async (p: any) => {
@@ -573,6 +606,12 @@ function PaymentsPanel({
                 {p.created_by ? ` · recorded by ${p.created_by}` : ""}
                 {p.receipt_id ? ` · ${p.receipt_id}` : ""}
               </p>
+              {p.receipt_sent_at && (
+                <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                  Receipt sent to {p.receipt_sent_to} on{" "}
+                  {new Date(p.receipt_sent_at).toLocaleDateString()}
+                </p>
+              )}
               {p.attachments?.map((a: any) => (
                 <a
                   key={a.id}
@@ -587,21 +626,45 @@ function PaymentsPanel({
                 </a>
               ))}
             </div>
-            <button
-              onClick={() => openReceipt(p)}
-              disabled={busy === p.payment_id}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[var(--border-soft)] text-sm font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-colors disabled:opacity-60"
-            >
-              {busy === p.payment_id ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <ReceiptText className="w-4 h-4" />
-              )}
-              {p.receipt_pk ? "View receipt" : "Generate receipt"}
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={() => openReceipt(p)}
+                disabled={busy === p.payment_id}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[var(--border-soft)] text-sm font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-colors disabled:opacity-60"
+              >
+                {busy === p.payment_id ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ReceiptText className="w-4 h-4" />
+                )}
+                {p.receipt_pk ? "View receipt" : "Generate receipt"}
+              </button>
+              <button
+                onClick={() =>
+                  setSendFor({
+                    paymentId: p.payment_id,
+                    amount: `${currencySymbol}${formatCurrency(p.amount)}`,
+                    email: clientEmail,
+                    sentTo: p.receipt_sent_to,
+                    sentAt: p.receipt_sent_at,
+                  })
+                }
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[var(--border-soft)] text-sm font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-colors"
+              >
+                <Mail className="w-4 h-4" />
+                {p.receipt_sent_at ? "Send again" : "Send receipt"}
+              </button>
+            </div>
           </li>
         ))}
       </ul>
+      {sendFor && (
+        <SendReceiptModal
+          target={sendFor}
+          onClose={() => setSendFor(null)}
+          onSent={onChanged}
+        />
+      )}
       {viewer && (
         <PdfViewerModal
           title={`Receipt ${viewer.number}`}

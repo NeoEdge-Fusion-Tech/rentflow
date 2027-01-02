@@ -8,7 +8,7 @@ from collections import defaultdict
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
-from django.db.models import Max, Q, Sum
+from django.db.models import F, Max, Q, Sum
 
 from .models import Creditor, FundedExpense, MoneyReceived, RepaymentAllocation
 
@@ -114,6 +114,13 @@ def repaid_map(kind, ids):
     return {r[field]: (r["t"], r["last"]) for r in rows}
 
 
+def owed(record):
+    """What the company owes on a record: all of a debt, the unpaid part of a
+    part-paid company expense (fix list 4)."""
+    value = getattr(record, "owed_amount", None)
+    return Decimal(record.amount if value is None else value)
+
+
 def debt_status(claim_status, amount, repaid):
     """open, part_paid or closed for an approved debt; else the claim status."""
     if claim_status != FundedExpense.CLAIM_APPROVED:
@@ -126,12 +133,12 @@ def debt_status(claim_status, amount, repaid):
 def debt_item(record):
     """The debts() entry for one expense or money-received record."""
     r, last = repaid_map(expense_kind(record), [record.pk]).get(record.pk, (ZERO, None))
-    status = debt_status(record.claim_status, record.amount, r)
+    status = debt_status(record.claim_status, owed(record), r)
     return {
         "kind": expense_kind(record),
         "expense": record,
         "repaid": r,
-        "outstanding": max(ZERO, Decimal(record.amount) - r),
+        "outstanding": max(ZERO, owed(record) - r),
         "status": status,
         "closed_on": last if status == "closed" else None,
     }
@@ -150,8 +157,14 @@ def debts(org, creditor=None, statuses=(FundedExpense.CLAIM_APPROVED,)):
             qs = model.objects.filter(organization=org)
         else:
             qs = model.objects.filter(
+                Q(funding_source__in=FundedExpense.DEBT_SOURCES)
+                | Q(
+                    funding_source=FundedExpense.FUNDING_COMPANY,
+                    paid_now__isnull=False,
+                    paid_now__lt=F("amount"),
+                    creditor__isnull=False,
+                ),
                 organization=org,
-                funding_source__in=FundedExpense.DEBT_SOURCES,
                 claim_status__in=statuses,
             )
         qs = qs.select_related("creditor", "creditor__user", "creditor__vendor")
@@ -163,13 +176,13 @@ def debts(org, creditor=None, statuses=(FundedExpense.CLAIM_APPROVED,)):
         repaid = repaid_map(kind, [e.pk for e in records])
         for e in records:
             r, last = repaid.get(e.pk, (ZERO, None))
-            status = debt_status(e.claim_status, e.amount, r)
+            status = debt_status(e.claim_status, owed(e), r)
             items.append(
                 {
                     "kind": kind,
                     "expense": e,
                     "repaid": r,
-                    "outstanding": max(ZERO, Decimal(e.amount) - r),
+                    "outstanding": max(ZERO, owed(e) - r),
                     "status": status,
                     "closed_on": last if status == "closed" else None,
                 }
@@ -196,9 +209,9 @@ def creditor_balances(org):
         e = item["expense"]
         b = out[e.creditor_id]
         if e.claim_status == FundedExpense.CLAIM_PENDING:
-            b["pending"] += Decimal(e.amount)
+            b["pending"] += owed(e)
             continue
-        b["owed"] += Decimal(e.amount)
+        b["owed"] += owed(e)
         b["repaid"] += item["repaid"]
         b["outstanding"] += item["outstanding"]
     return out

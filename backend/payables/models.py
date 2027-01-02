@@ -69,13 +69,42 @@ class FundedExpense(models.Model):
     reviewed_at = models.DateTimeField(null=True, blank=True)
     # When a debt should be paid (issue 22). Only for debts.
     pay_by = models.DateField(null=True, blank=True)
+    # Company funds, part paid now (fix list 4): the rest is owed to the
+    # person paid (the creditor). Empty means paid in full.
+    paid_now = models.DecimalField(
+        max_digits=20, decimal_places=2, null=True, blank=True
+    )
 
     class Meta:
         abstract = True
 
     @property
+    def is_part_paid(self):
+        from decimal import Decimal
+
+        return (
+            self.funding_source == self.FUNDING_COMPANY
+            and self.paid_now is not None
+            and bool(self.creditor_id)
+            and Decimal(self.paid_now) < Decimal(self.amount or 0)
+        )
+
+    @property
     def is_debt(self):
-        return self.funding_source in self.DEBT_SOURCES
+        return self.funding_source in self.DEBT_SOURCES or self.is_part_paid
+
+    @property
+    def owed_amount(self):
+        """What the company owes on it: all of it for a debt, the part not
+        paid now for company funds."""
+        from decimal import Decimal
+
+        amount = Decimal(self.amount or 0)
+        if self.funding_source in self.DEBT_SOURCES:
+            return amount
+        if self.is_part_paid:
+            return amount - Decimal(self.paid_now)
+        return Decimal("0")
 
 
 class Creditor(models.Model):

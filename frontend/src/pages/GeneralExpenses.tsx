@@ -15,7 +15,20 @@ import {
   Paperclip,
   HandCoins,
 } from "lucide-react";
-import { GeneralExpenseService, PROOF_MAX_BYTES } from "@/src/api";
+import {
+  GeneralExpenseService,
+  PROOF_MAX_BYTES,
+  VendorService,
+} from "@/src/api";
+import {
+  ExpenseFields,
+  type ExpenseFormValues,
+  emptyExpenseForm,
+  expenseFormFrom,
+  expensePayload,
+  expenseProblem,
+} from "../components/ExpenseFields";
+import { Linkify } from "../components/Linkify";
 import { useNotification } from "../context/NotificationContext";
 import { cn } from "@/src/utils";
 import { ActionMenu } from "../components/ActionMenu";
@@ -37,6 +50,7 @@ import {
   apiError,
 } from "../components/payables/FundingPicker";
 import type { FundingSource } from "../types";
+import { ViewProof } from "../components/ViewProof";
 
 // Same list as GeneralExpense.CATEGORY_CHOICES on the server.
 const EXPENSE_CATEGORIES = [
@@ -73,24 +87,22 @@ export function GeneralExpenses() {
   const [isSaving, setIsSaving] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
 
-  const [formData, setFormData] = useState({
-    expense_type: "item",
-    vendor: "" as number | string,
-    name: "",
-    amount: 0 as number | string,
-    description: "",
-    date: "",
-    funding_source: "company" as FundingSource,
-    creditor: null as number | null,
-    pay_by: "" as string | null,
-    category: "other",
-  });
+  const [formData, setFormData] = useState<
+    ExpenseFormValues & { category: string }
+  >({ ...emptyExpenseForm(), category: "other" });
   // Part repaid: who is owed can't change any more.
   const [fundingLocked, setFundingLocked] = useState(false);
   // Proof added before a new expense is saved; uploaded right after.
   const [pendingProof, setPendingProof] = useState<PendingProof[]>([]);
 
   const defaultCurrencySymbol = localStorage.getItem("currencySymbol") || "$";
+
+  const [vendors, setVendors] = useState<any[]>([]);
+  useEffect(() => {
+    VendorService.getAll()
+      .then((res) => setVendors(res.data.results || res.data))
+      .catch(() => {});
+  }, []);
 
   const fetchExpenses = async (page = 1) => {
     try {
@@ -154,18 +166,7 @@ export function GeneralExpenses() {
 
   const openAddModal = () => {
     setEditingId(null);
-    setFormData({
-      expense_type: "item",
-      vendor: "",
-      name: "",
-      amount: 0 as number | string,
-      description: "",
-      date: "",
-      funding_source: "company",
-      creditor: null,
-      pay_by: "",
-      category: "other",
-    });
+    setFormData({ ...emptyExpenseForm(), category: "other" });
     setFundingLocked(false);
     setPendingProof([]);
     setIsModalOpen(true);
@@ -207,15 +208,7 @@ export function GeneralExpenses() {
   const openEditModal = (expense: any) => {
     setEditingId(expense.general_expense_id);
     setFormData({
-      expense_type: expense.expense_type,
-      vendor: expense.vendor || "",
-      name: expense.name,
-      amount: parseFloat(expense.amount),
-      description: expense.description || "",
-      date: expense.date || "",
-      funding_source: expense.funding_source || "company",
-      creditor: expense.creditor ?? null,
-      pay_by: expense.pay_by || "",
+      ...expenseFormFrom(expense),
       category: expense.category || "other",
     });
     setFundingLocked(Number(expense.amount_repaid) > 0);
@@ -249,16 +242,8 @@ export function GeneralExpenses() {
     try {
       setIsSaving(true);
       const payload = {
-        ...formData,
-        vendor:
-          formData.expense_type === "vendor"
-            ? parseInt(String(formData.vendor))
-            : null,
-        date: formData.date || null,
-        pay_by:
-          formData.funding_source === "company"
-            ? null
-            : formData.pay_by || null,
+        ...expensePayload(formData, false),
+        category: formData.category,
       };
 
       let saved: any;
@@ -491,7 +476,7 @@ export function GeneralExpenses() {
                 <thead>
                   <tr className="text-[var(--text-muted)] text-xs uppercase tracking-wider border-b border-[var(--border-soft)]">
                     <th className="py-3 px-4 font-bold">Name</th>
-                    <th className="py-3 px-4 font-bold">Type</th>
+                    <th className="py-3 px-4 font-bold">Paid to · Category</th>
                     <th className="py-3 px-4 font-bold">Date</th>
                     <th className="py-3 px-4 font-bold text-right">Amount</th>
                     <th className="py-3 px-4 font-bold text-right">Actions</th>
@@ -505,12 +490,10 @@ export function GeneralExpenses() {
                       className="cursor-pointer hover:bg-[var(--bg-app)] transition-colors group"
                     >
                       <td className="py-3 px-4 font-bold text-[var(--text-main)] group-hover:text-brand-primary transition-colors">
-                        {exp.expense_type === "vendor"
-                          ? exp.vendor_name
-                          : exp.name}
+                        {exp.name}
                         {exp.description && (
                           <p className="text-xs text-[var(--text-muted)] mt-0.5 font-normal line-clamp-1">
-                            {exp.description}
+                            <Linkify text={exp.description} />
                           </p>
                         )}
                         <div className="mt-1">
@@ -519,19 +502,15 @@ export function GeneralExpenses() {
                             currencySymbol={defaultCurrencySymbol}
                             onPay={payBack(exp)}
                           />
+                          <ViewProof url={exp.proof_url} />
                         </div>
                       </td>
                       <td className="py-3 px-4">
-                        <span
-                          className={cn(
-                            "px-2 py-0.5 rounded-full text-[10px] font-bold uppercase",
-                            exp.expense_type === "vendor"
-                              ? "bg-blue-500/10 text-blue-500"
-                              : "bg-[var(--bg-app)] text-[var(--text-muted)]",
-                          )}
-                        >
-                          {exp.expense_type}
-                        </span>
+                        {exp.vendor_name && (
+                          <span className="text-xs text-[var(--text-muted)]">
+                            Paid to {exp.vendor_name}
+                          </span>
+                        )}
                         {exp.category_label && (
                           <p className="text-[11px] text-[var(--text-muted)] mt-1">
                             {exp.category_label}
@@ -576,13 +555,11 @@ export function GeneralExpenses() {
                       </div>
                       <div className="min-w-0">
                         <p className="font-bold text-[var(--text-main)] text-sm truncate group-hover:text-brand-primary transition-colors">
-                          {exp.expense_type === "vendor"
-                            ? exp.vendor_name
-                            : exp.name}
+                          {exp.name}
                         </p>
                         {exp.description && (
                           <p className="text-xs text-[var(--text-muted)] mt-0.5 line-clamp-1">
-                            {exp.description}
+                            <Linkify text={exp.description} />
                           </p>
                         )}
                         <div className="mt-1">
@@ -591,6 +568,7 @@ export function GeneralExpenses() {
                             currencySymbol={defaultCurrencySymbol}
                             onPay={payBack(exp)}
                           />
+                          <ViewProof url={exp.proof_url} />
                         </div>
                       </div>
                     </div>
@@ -602,16 +580,11 @@ export function GeneralExpenses() {
                           )}`}
                         />
                       </p>
-                      <span
-                        className={cn(
-                          "inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold uppercase mt-1",
-                          exp.expense_type === "vendor"
-                            ? "bg-blue-500/10 text-blue-500"
-                            : "bg-[var(--bg-app)] text-[var(--text-muted)]",
-                        )}
-                      >
-                        {exp.expense_type}
-                      </span>
+                      {exp.vendor_name && (
+                        <span className="text-xs text-[var(--text-muted)]">
+                          Paid to {exp.vendor_name}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center justify-between gap-4 pl-11">
@@ -700,70 +673,6 @@ export function GeneralExpenses() {
               className="flex flex-col flex-1 min-h-0"
             >
               <div className="p-6 space-y-4 overflow-y-auto flex-1 min-h-0">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setFormData({ ...formData, expense_type: "item" })
-                    }
-                    className={cn(
-                      "py-2.5 rounded-xl border font-bold text-sm transition-colors",
-                      formData.expense_type === "item"
-                        ? "bg-brand-primary text-white border-brand-primary"
-                        : "bg-[var(--bg-app)] text-[var(--text-muted)] border-[var(--border-soft)]",
-                    )}
-                  >
-                    Item
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setFormData({ ...formData, expense_type: "vendor" })
-                    }
-                    className={cn(
-                      "py-2.5 rounded-xl border font-bold text-sm transition-colors",
-                      formData.expense_type === "vendor"
-                        ? "bg-brand-primary text-white border-brand-primary"
-                        : "bg-[var(--bg-app)] text-[var(--text-muted)] border-[var(--border-soft)]",
-                    )}
-                  >
-                    Vendor
-                  </button>
-                </div>
-
-                {formData.expense_type === "vendor" ? (
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-[var(--text-muted)]">
-                      Vendor ID <span className="text-rose-500">*</span>
-                    </label>
-                    <input
-                      required
-                      type="number"
-                      step="any"
-                      value={formData.vendor}
-                      onChange={(e) =>
-                        setFormData({ ...formData, vendor: e.target.value })
-                      }
-                      className="w-full px-4 py-3 bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl outline-none focus:border-brand-primary transition-all"
-                    />
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-[var(--text-muted)]">
-                      Item Name <span className="text-rose-500">*</span>
-                    </label>
-                    <input
-                      required
-                      type="text"
-                      value={formData.name}
-                      onChange={(e) =>
-                        setFormData({ ...formData, name: e.target.value })
-                      }
-                      className="w-full px-4 py-3 bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl outline-none focus:border-brand-primary transition-all"
-                    />
-                  </div>
-                )}
-
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-[var(--text-muted)]">
                     Category
@@ -783,74 +692,25 @@ export function GeneralExpenses() {
                   </select>
                 </div>
 
-                <div className="space-y-2">
-                  <label className="text-sm font-bold text-[var(--text-muted)]">
-                    Amount <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    required
-                    type="number"
-                    step="0.01"
-                    value={formData.amount || ""}
-                    onChange={(e) =>
-                      setFormData({
-                        ...formData,
-                        amount: e.target.value,
-                      })
-                    }
-                    className="w-full px-4 py-3 bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl outline-none focus:border-brand-primary transition-all"
-                  />
-                </div>
-
-                <FundingPicker
-                  value={{
-                    funding_source: formData.funding_source,
-                    creditor: formData.creditor,
-                    pay_by: formData.pay_by,
-                  }}
-                  onChange={(f) => setFormData({ ...formData, ...f })}
+                <ExpenseFields
+                  value={formData}
+                  onChange={(v) => setFormData({ ...formData, ...v })}
+                  vendors={vendors}
+                  onVendorCreated={(v) => setVendors((prev) => [...prev, v])}
                   locked={fundingLocked}
-                  vendorName={
-                    formData.expense_type === "vendor" && formData.vendor
-                      ? ""
-                      : null
+                  money={(n) =>
+                    `${defaultCurrencySymbol}${n.toLocaleString(undefined, {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}`
                   }
+                  proof={{
+                    target: "general_expense",
+                    objectId: editingId,
+                    pending: pendingProof,
+                    onPendingChange: setPendingProof,
+                  }}
                 />
-
-                <ExpenseProof
-                  target="general_expense"
-                  objectId={editingId}
-                  pending={pendingProof}
-                  onPendingChange={setPendingProof}
-                />
-
-                <div className="space-y-2">
-                  <label className="text-sm font-bold text-[var(--text-muted)]">
-                    Date (Optional)
-                  </label>
-                  <input
-                    type="date"
-                    value={formData.date || ""}
-                    onChange={(e) =>
-                      setFormData({ ...formData, date: e.target.value })
-                    }
-                    className="w-full px-4 py-3 bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl outline-none focus:border-brand-primary transition-all"
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <label className="text-sm font-bold text-[var(--text-muted)]">
-                    Description
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={formData.description}
-                    onChange={(e) =>
-                      setFormData({ ...formData, description: e.target.value })
-                    }
-                    className="w-full px-4 py-3 bg-[var(--bg-app)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl outline-none focus:border-brand-primary transition-all resize-none"
-                  />
-                </div>
               </div>
 
               <div className="p-6 border-t border-[var(--border-soft)] flex gap-3 shrink-0">
@@ -863,20 +723,8 @@ export function GeneralExpenses() {
                 </button>
                 <button
                   type="submit"
-                  disabled={
-                    isSaving ||
-                    !String(formData.amount ?? "").trim() ||
-                    (formData.expense_type === "vendor"
-                      ? !String(formData.vendor ?? "").trim()
-                      : !formData.name?.trim()) ||
-                    (formData.funding_source !== "company" &&
-                      !formData.creditor &&
-                      !(
-                        formData.funding_source === "on_credit" &&
-                        formData.expense_type === "vendor" &&
-                        formData.vendor
-                      ))
-                  }
+                  disabled={isSaving || !!expenseProblem(formData)}
+                  title={expenseProblem(formData) || undefined}
                   className="px-6 py-2.5 bg-brand-primary text-white font-bold rounded-xl hover:bg-brand-secondary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isSaving ? "Saving..." : "Save Expense"}

@@ -14,7 +14,7 @@ import {
   ScanLine,
   X,
 } from "lucide-react";
-import { ProductService, ValidationService } from "../../api";
+import { BookingService, ProductService, ValidationService } from "../../api";
 import { cn } from "@/src/utils";
 import { useNotification } from "../../context/NotificationContext";
 import {
@@ -193,11 +193,17 @@ export function BookingValidation() {
     if (!booking || assigningUnitId) return;
     setAssigningUnitId(productUnitId);
     try {
-      await ValidationService.assignUnit(booking.booking_id, {
+      const res = await ValidationService.assignUnit(booking.booking_id, {
         booking_item_id: bookingItemId,
         product_unit_id: productUnitId,
       });
-      showNotification("Unit assigned to booking.", "success");
+      // Not green when stock is short (fix list 21).
+      const short = Number(res?.data?.short || 0) > 0;
+      const more = Number(res?.data?.still_needed || 0) > 0;
+      showNotification(
+        res?.data?.message || "Unit assigned to booking.",
+        short ? "warning" : more ? "info" : "success",
+      );
       await load();
     } catch (err: any) {
       showNotification(
@@ -368,6 +374,11 @@ export function BookingValidation() {
             </div>
           )}
       </section>
+
+      <AllBackCard
+        booking={booking}
+        onDone={() => navigate(`/bookings?booking=${booking.booking_id}`)}
+      />
 
       {/* Items */}
       <section className="mx-4 sm:mx-0 space-y-4">
@@ -1219,5 +1230,155 @@ function HandoverSheet({
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * Everything out came back in good condition: one tap checks it all in
+ * (fix list 1). Anything wrong goes through the item's own check in below.
+ */
+function AllBackCard({
+  booking,
+  onDone,
+}: {
+  booking: any;
+  onDone: () => void;
+}) {
+  const { showNotification } = useNotification();
+  const [open, setOpen] = useState(false);
+  const [why, setWhy] = useState<"" | "after_use" | "cancelled">("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const out = allUnits(booking).filter((x: any) => x.unit.can_check_in);
+  const pieces = out.reduce(
+    (n: number, x: any) =>
+      n +
+      Math.max(
+        0,
+        Number(x.unit.quantity_checked_out || 0) -
+          Number(x.unit.quantity_checked_in || 0),
+      ),
+    0,
+  );
+  const allDone =
+    booking.counts.checked_out > 0 &&
+    booking.counts.checked_in >= booking.counts.checked_out;
+
+  if (!out.length) {
+    if (!allDone) return null;
+    return (
+      <section className="mx-4 sm:mx-0 p-4 rounded-3xl border border-emerald-500/30 bg-emerald-500/10 flex items-center justify-between gap-3">
+        <p className="flex items-center gap-2 text-sm font-bold text-emerald-700">
+          <CheckCircle2 className="w-5 h-5" /> Everything is checked in.
+        </p>
+        <button
+          type="button"
+          onClick={onDone}
+          className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-bold"
+        >
+          Back to the booking
+        </button>
+      </section>
+    );
+  }
+
+  const askWhy = !booking.return_reason;
+  const blocked = askWhy && (!why || (why === "cancelled" && !note.trim()));
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const res = await BookingService.checkInAll(
+        booking.booking_id,
+        askWhy ? why : undefined,
+        why === "cancelled" ? note.trim() : undefined,
+      );
+      if (res.data.requires_return_reason) {
+        setOpen(true);
+        return;
+      }
+      showNotification(res.data.message || "All checked in.", "success");
+      onDone();
+    } catch (e: any) {
+      showNotification(
+        e?.response?.data?.error || "Couldn't check everything in.",
+        "error",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="mx-4 sm:mx-0 p-4 rounded-3xl border border-emerald-500/30 bg-emerald-500/5 space-y-3">
+      {!open ? (
+        <button
+          type="button"
+          onClick={() => (askWhy ? setOpen(true) : save())}
+          disabled={busy}
+          className="w-full h-14 flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-base shadow-md disabled:opacity-60"
+        >
+          <CheckCircle2 className="w-5 h-5" />
+          Everything is back in good condition
+        </button>
+      ) : (
+        <div className="space-y-3">
+          <p className="text-sm font-bold text-[var(--text-main)]">
+            Why is it coming back?
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                ["after_use", "Returned after use"],
+                ["cancelled", "Booking cancelled"],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setWhy(k)}
+                className={cn(
+                  "h-11 rounded-xl border text-sm font-bold",
+                  why === k
+                    ? "border-brand-primary bg-brand-primary/10 text-brand-primary"
+                    : "border-[var(--border-soft)] text-[var(--text-main)]",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {why === "cancelled" && (
+            <textarea
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Why was it cancelled?"
+              rows={2}
+              className="w-full p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-soft)] text-sm text-[var(--text-main)]"
+            />
+          )}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="h-11 px-4 rounded-xl border border-[var(--border-soft)] text-sm font-bold text-[var(--text-muted)]"
+            >
+              Back
+            </button>
+            <button
+              type="button"
+              onClick={save}
+              disabled={busy || blocked}
+              className="flex-1 h-11 rounded-xl bg-emerald-600 text-white text-sm font-bold disabled:opacity-50"
+            >
+              {busy ? "Checking in…" : `Check in all ${pieces || ""}`.trim()}
+            </button>
+          </div>
+        </div>
+      )}
+      <p className="text-xs text-[var(--text-muted)] text-center">
+        Something damaged, lost or missing? Check that item in on its own below.
+      </p>
+    </section>
   );
 }

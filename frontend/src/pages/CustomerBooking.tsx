@@ -61,6 +61,12 @@ type Page = {
   };
   has_invoice: boolean;
   agreement_enabled: boolean;
+  terms?: {
+    deposit_percent: number;
+    deposit: string;
+    deposit_hours: number;
+    free_cancel_days: number;
+  };
   agreement: null | {
     parties: string;
     summary: [string, string][];
@@ -79,10 +85,11 @@ type Page = {
   free_cancel_days: number;
 };
 
+// "Booked" lights up once the deposit is in (fix list 17).
 const STEP_OF: Record<string, number> = {
   request: 1,
   accepted: 2,
-  reserved: 3,
+  reserved: 2,
   confirmed: 3,
   picked_up: 3,
   returned: 3,
@@ -337,6 +344,29 @@ export function CustomerBooking() {
               everything you paid is refunded.
             </p>
           )}
+          {page.cancellation.refund_state !== "settling" &&
+            page.cancellation.costs.length > 0 && (
+              <p className="mt-2">
+                Kept by {page.shop.name}:{" "}
+                <span className="font-bold">
+                  {money(
+                    String(
+                      Math.max(
+                        0,
+                        Number(page.paid) -
+                          Number(page.cancellation.refund_due || 0),
+                      ),
+                    ),
+                  )}
+                </span>
+                {page.deposit_due
+                  ? ` (never more than your deposit of ${money(
+                      page.deposit_due,
+                    )})`
+                  : " (never more than your deposit)"}
+                .
+              </p>
+            )}
           {page.cancellation.refund_due && (
             <p className="mt-2 font-bold">
               Refund{" "}
@@ -359,6 +389,26 @@ export function CustomerBooking() {
               Please check the items, dates and price above. Agreeing reserves
               them for you.
             </p>
+          )}
+          {page.terms && (
+            <div className="mt-4 rounded-xl bg-slate-50 border border-slate-200 p-4 text-sm space-y-1.5">
+              <p className="font-bold">Before you agree</p>
+              <p>
+                Deposit:{" "}
+                <span className="font-bold">{money(page.terms.deposit)}</span>
+                {page.terms.deposit_percent < 100
+                  ? ` (${page.terms.deposit_percent}% of the total)`
+                  : " (the full amount)"}
+                , due within {page.terms.deposit_hours} hours of agreeing. It's
+                booked once the deposit is received.
+              </p>
+              <p>
+                Cancel at least {page.terms.free_cancel_days} days before the
+                hire starts for a full refund. Later than that, {page.shop.name}{" "}
+                may keep what the cancellation really costs them, never more
+                than the deposit.
+              </p>
+            </div>
           )}
           <div className="mt-4 space-y-2 text-sm">
             {page.agreement && (

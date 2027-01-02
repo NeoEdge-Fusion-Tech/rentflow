@@ -42,37 +42,41 @@ export async function uploadPendingProof(
 }
 
 /**
- * The invoice or payment slip behind an expense, so it can be checked:
- * files up to 500 KB (photos are shrunk to fit) or a link. On a saved
- * expense it uploads at once; on a new one it waits for Save.
+ * "Proof of payment (optional)" (fix list 3): paste a link first, or upload
+ * a file (up to 500 KB; photos are shrunk to fit). Several of each. On a
+ * saved record it adds at once; on a new one it waits for Save.
  */
 export function ExpenseProof({
   target,
   objectId,
   pending,
   onPendingChange,
+  title = "Proof of payment (optional)",
+  kind = "payment_receipt",
+  savedNote = "Added when you save.",
 }: {
   target: AttachmentTarget;
   objectId: number | null;
   pending: PendingProof[];
   onPendingChange: (next: PendingProof[]) => void;
+  title?: string;
+  kind?: string;
+  savedNote?: string;
 }) {
-  const [kind, setKind] = useState("client_invoice");
   const [link, setLink] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const heading = (
-    <div>
-      <p className="text-sm font-bold text-[var(--text-muted)] flex items-center gap-1.5">
-        <Paperclip className="w-4 h-4" /> Proof (optional)
-      </p>
-      <p className="text-xs text-[var(--text-muted)]">
-        The invoice or payment slip, so it can be checked. Up to 500 KB a file,
-        or a link.
-      </p>
-    </div>
+    <p className="text-sm font-bold text-[var(--text-muted)] flex items-center gap-1.5">
+      <Paperclip className="w-4 h-4" /> {title}
+    </p>
+  );
+  const linkNote = (
+    <p className="text-xs text-[var(--text-muted)]">
+      Make sure the people who need it can open the link.
+    </p>
   );
 
   if (objectId) {
@@ -82,9 +86,14 @@ export function ExpenseProof({
         <AttachmentsPanel
           target={target}
           objectId={objectId}
-          kinds={KINDS}
+          kinds={KINDS.filter((k) =>
+            target !== "repayment" && target !== "money_received"
+              ? true
+              : k.value !== "client_invoice",
+          )}
           maxBytes={PROOF_MAX_BYTES}
         />
+        {linkNote}
       </div>
     );
   }
@@ -126,31 +135,35 @@ export function ExpenseProof({
   return (
     <div className="space-y-2">
       {heading}
-      <div className="flex flex-wrap gap-2">
-        {KINDS.map((k) => (
-          <button
-            key={k.value}
-            type="button"
-            onClick={() => setKind(k.value)}
-            className={cn(
-              "px-3 py-1.5 rounded-full border text-xs font-semibold",
-              kind === k.value
-                ? "bg-brand-primary border-brand-primary text-white"
-                : "bg-[var(--bg-app)] border-[var(--border-soft)] text-[var(--text-muted)]",
-            )}
-          >
-            {k.label}
-          </button>
-        ))}
-      </div>
       <div className="flex gap-2">
+        <input
+          type="url"
+          value={link}
+          onChange={(e) => setLink(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              addLink();
+            }
+          }}
+          placeholder="Paste a link (https://…)"
+          className="flex-1 min-w-0 h-10 px-3 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl text-sm text-[var(--text-main)] outline-none focus:border-brand-primary"
+        />
+        <button
+          type="button"
+          onClick={addLink}
+          disabled={!link.trim()}
+          className="px-3 h-10 rounded-xl border border-[var(--border-soft)] text-xs font-bold text-brand-primary shrink-0 disabled:opacity-50"
+        >
+          Add
+        </button>
         <button
           type="button"
           disabled={busy}
           onClick={() => inputRef.current?.click()}
           className="px-3 h-10 rounded-xl border border-dashed border-[var(--border-soft)] text-xs font-bold text-brand-primary shrink-0 disabled:opacity-50"
         >
-          {busy ? "Preparing…" : "+ Add file"}
+          {busy ? "Preparing…" : "or upload a file"}
         </button>
         <input
           ref={inputRef}
@@ -163,28 +176,8 @@ export function ExpenseProof({
             e.target.value = "";
           }}
         />
-        <input
-          type="url"
-          value={link}
-          onChange={(e) => setLink(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              addLink();
-            }
-          }}
-          placeholder="or paste a link"
-          className="flex-1 min-w-0 h-10 px-3 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl text-sm text-[var(--text-main)] outline-none focus:border-brand-primary"
-        />
-        <button
-          type="button"
-          onClick={addLink}
-          disabled={!link.trim()}
-          className="px-3 h-10 rounded-xl border border-[var(--border-soft)] text-xs font-bold text-brand-primary shrink-0 disabled:opacity-50"
-        >
-          Add
-        </button>
       </div>
+      {linkNote}
       {error && <p className="text-xs font-bold text-rose-500">{error}</p>}
       {pending.length > 0 && (
         <ul className="space-y-1.5">
@@ -201,9 +194,6 @@ export function ExpenseProof({
               <span className="flex-1 min-w-0 truncate text-[var(--text-main)]">
                 {p.file ? `${p.file.name} · ${kb(p.file.size)}` : p.link}
               </span>
-              <span className="text-[11px] text-[var(--text-muted)] shrink-0">
-                {KINDS.find((k) => k.value === p.kind)?.label}
-              </span>
               <button
                 type="button"
                 onClick={() =>
@@ -216,9 +206,7 @@ export function ExpenseProof({
               </button>
             </li>
           ))}
-          <li className="text-[11px] text-[var(--text-muted)]">
-            Uploaded when you save the expense.
-          </li>
+          <li className="text-[11px] text-[var(--text-muted)]">{savedNote}</li>
         </ul>
       )}
     </div>

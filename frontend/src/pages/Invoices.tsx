@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { readListUrlState, useSyncListUrl } from "../utils/listUrlState";
 import {
@@ -20,11 +20,17 @@ import {
   ReceiptText,
   Share2,
   RotateCcw,
+  Mail,
 } from "lucide-react";
 import { apiErrorMessage, cn } from "@/src/utils";
 import { useNotification } from "../context/NotificationContext";
 import { InvoiceService, AuthService, readIssueResult } from "../api";
 import { RecordPaymentModal } from "../components/RecordPaymentModal";
+import {
+  ReceiptTarget,
+  SendReceiptModal,
+  latestReceiptTarget,
+} from "../components/SendReceiptModal";
 import { RevenueDisplay } from "../components/RevenueDisplay";
 import { UploadInvoiceModal } from "../components/UploadInvoiceModal";
 import { ActionMenu } from "../components/ActionMenu";
@@ -51,6 +57,7 @@ export function Invoices() {
 
   // Payment Modal State
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [receiptFor, setReceiptFor] = useState<ReceiptTarget | null>(null);
   const [selectedInvoice, setSelectedInvoice] = useState<any>(null);
 
   const [searchQuery, setSearchQuery] = useState(initialList.search);
@@ -92,7 +99,11 @@ export function Invoices() {
     });
   };
 
+  // Only the latest request may fill the list: a slow answer for a tab
+  // already left is ignored (fix list 13).
+  const latestFetch = useRef(0);
   const fetchInvoices = async (page = 1) => {
+    const mine = ++latestFetch.current;
     try {
       setIsLoading(true);
       const params: any = {
@@ -109,18 +120,32 @@ export function Invoices() {
         }
       }
       const res = await InvoiceService.getAll(params);
+      if (mine !== latestFetch.current) return;
       setInvoices(res.data.results || res.data);
       setTotalCount(res.data.count || (res.data.results || res.data).length);
     } catch (err) {
-      console.error("Failed to fetch invoices", err);
+      if (mine === latestFetch.current)
+        console.error("Failed to fetch invoices", err);
     } finally {
-      setIsLoading(false);
+      if (mine === latestFetch.current) setIsLoading(false);
     }
   };
 
   useEffect(() => {
     fetchInvoices(currentPage);
   }, [currentPage, debouncedSearch, activeTab, dateFilter, itemsPerPage]);
+
+  // After a payment: offer to email the client their receipt.
+  const offerReceipt = (invoice: any, justRecorded = true) => {
+    const sym = invoice?.currency_symbol || defaultCurrencySymbol;
+    setReceiptFor(
+      latestReceiptTarget(
+        invoice,
+        (v) => `${sym}${formatCurrency(v)}`,
+        justRecorded,
+      ),
+    );
+  };
 
   const handleCopyShareLink = async (invoice: any) => {
     if (!invoice?.share_token) {
@@ -177,11 +202,12 @@ export function Invoices() {
       confirmText: "Mark Paid",
       onConfirm: async () => {
         try {
-          await InvoiceService.recordPayment(invoice.invoice_id, {
+          const res = await InvoiceService.recordPayment(invoice.invoice_id, {
             amount: invoice.amount_left,
           });
           showNotification("Invoice marked as paid!", "success");
           fetchInvoices();
+          offerReceipt(res.data);
         } catch (err) {
           console.error("Failed to mark invoice as paid", err);
           showNotification("Failed to update invoice status.", "error");
@@ -556,6 +582,15 @@ export function Invoices() {
                             },
                           ]
                         : []),
+                      ...(invoice.recorded_payments?.length
+                        ? [
+                            {
+                              label: "Send receipt",
+                              icon: Mail,
+                              onClick: () => offerReceipt(invoice, false),
+                            },
+                          ]
+                        : []),
                       ...(Number(invoice.amount_paid) > 0
                         ? [
                             {
@@ -701,7 +736,7 @@ export function Invoices() {
           ) || 0
         }
         onSubmit={async (data, receipt) => {
-          await InvoiceService.recordPayment(
+          const res = await InvoiceService.recordPayment(
             selectedInvoice.invoice_id,
             data,
             receipt,
@@ -713,8 +748,17 @@ export function Invoices() {
             "success",
           );
           fetchInvoices();
+          offerReceipt(res.data);
         }}
       />
+
+      {receiptFor && (
+        <SendReceiptModal
+          target={receiptFor}
+          onClose={() => setReceiptFor(null)}
+          onSent={() => fetchInvoices(currentPage)}
+        />
+      )}
 
       {/* Upload Invoice Modal */}
       <UploadInvoiceModal

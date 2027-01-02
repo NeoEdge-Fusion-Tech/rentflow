@@ -311,6 +311,10 @@ class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
                     p.receipt.receipt_number if hasattr(p, "receipt") else None
                 ),
                 "receipt_pk": p.receipt.receipt_id if hasattr(p, "receipt") else None,
+                "receipt_sent_at": (
+                    p.receipt.sent_at if hasattr(p, "receipt") else None
+                ),
+                "receipt_sent_to": (p.receipt.sent_to if hasattr(p, "receipt") else ""),
                 "created_by": p.created_by.get_full_name() if p.created_by else None,
             }
             for p in payments
@@ -335,10 +339,20 @@ class InvoiceSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             raise serializers.ValidationError({"client": "A client is required."})
         if not data.get("client") and client:
             data["client"] = client
-        if not self.instance and not data.get("line_items"):
+        # Never without a line item, even as a draft: on create, or when an
+        # edit sends the list empty.
+        if (not self.instance or "line_items" in data) and not data.get("line_items"):
             raise serializers.ValidationError(
-                {"line_items": "At least one line item is required."}
+                {"line_items": "Add at least one line item."}
             )
+        # Due on or after the day it's issued (fix list 20).
+        issued = data.get("issue_date", getattr(self.instance, "issue_date", None))
+        due = data.get("due_date", getattr(self.instance, "due_date", None))
+        if ("issue_date" in data or "due_date" in data) and issued and due:
+            if due.date() < issued.date():
+                raise serializers.ValidationError(
+                    {"due_date": "The due date can't be before the issue date."}
+                )
         validate_ready_to_issue(self, data, ("draft", "cancelled"), "invoice", "issue")
         return data
 
@@ -569,6 +583,7 @@ class QuotationSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "converted_invoice",
             "converted_at",
             "is_expired",
+            "share_token",
         ]
         read_only_fields = [
             "subtotal",
@@ -628,9 +643,11 @@ class QuotationSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             raise serializers.ValidationError({"client": "A client is required."})
         if not data.get("client") and client:
             data["client"] = client
-        if not self.instance and not data.get("line_items"):
+        # Never without a line item, even as a draft: on create, or when an
+        # edit sends the list empty.
+        if (not self.instance or "line_items" in data) and not data.get("line_items"):
             raise serializers.ValidationError(
-                {"line_items": "At least one line item is required."}
+                {"line_items": "Add at least one line item."}
             )
         validate_ready_to_issue(self, data, ("draft", "cancelled"), "quotation", "send")
         return data
@@ -755,10 +772,19 @@ class ReceiptSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "notes",
             "organization_name",
             "breakdown",
+            "sent_at",
+            "sent_to",
         ]
         # A receipt states what its payment was: the amount (and which
         # payment) can't be edited on the receipt, or the two would disagree.
-        read_only_fields = ["receipt_number", "issue_date", "amount", "payment"]
+        read_only_fields = [
+            "receipt_number",
+            "issue_date",
+            "amount",
+            "payment",
+            "sent_at",
+            "sent_to",
+        ]
 
 
 class PaymentSerializer(TenantSerializerMixin, serializers.ModelSerializer):
@@ -822,7 +848,7 @@ class PaymentSerializer(TenantSerializerMixin, serializers.ModelSerializer):
 class GeneralExpenseSerializer(
     TenantSerializerMixin, FundingFieldsMixin, serializers.ModelSerializer
 ):
-    vendor_name = serializers.CharField(source="vendor.service", read_only=True)
+    vendor_name = serializers.CharField(source="vendor.business_name", read_only=True)
 
     category_label = serializers.CharField(
         source="get_category_display", read_only=True
@@ -848,6 +874,11 @@ class GeneralExpenseSerializer(
             *FUNDING_FIELDS,
         ]
         read_only_fields = ["created_at", "updated_at", "created_by", "organization"]
+        extra_kwargs = {
+            "name": {"required": False, "allow_blank": True},
+            "expense_type": {"required": False},
+        }
 
     def validate(self, data):
+        data = self.validate_basics(data)
         return self.validate_funding(data)

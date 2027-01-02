@@ -158,6 +158,12 @@ def credit_notes(org, p, all_currencies=False):
     return qs if all_currencies else qs.filter(home_currency(org, "invoice__"))
 
 
+def refunds(org, p):
+    """Money given back in a period (credit notes marked refunded): it comes
+    off cash collected (fix list 7)."""
+    return credit_notes(org, p).filter(refunded=True)
+
+
 def other_currency_totals(org, p):
     """Invoices in a period in currencies other than the business's own, one
     row per currency, in that currency. Kept apart from every total."""
@@ -238,7 +244,7 @@ def money_totals(org, p):
         .filter(payment_date__gte=p.start_dt, payment_date__lt=p.end_dt)
         .values_list("amount", flat=True),
         ZERO,
-    )
+    ) - sum(refunds(org, p).values_list("amount", flat=True), ZERO)
     project_exp, general_exp = expense_totals(org, p)
     expenses = project_exp + general_exp
     bookings = sum(
@@ -316,6 +322,10 @@ class AnalyticsOverviewView(APIView):
             k = bucket(p.local(dt))
             if k:
                 months[k]["collected"] += amount or ZERO
+        for amount, dt in refunds(org, p).values_list("amount", "issue_date"):
+            k = bucket(p.local(dt))
+            if k:
+                months[k]["collected"] -= amount or ZERO
         for model in (ExpenseLineItem, GeneralExpense):
             for amount, d, created in model.objects.filter(
                 organization=org

@@ -37,6 +37,7 @@ class ExpenseLineItemSerializer(
             "after_event_payment_percentage",
             "description",
             "date",
+            "before_event_percentage_set",
             "created_at",
             "updated_at",
             *FUNDING_FIELDS,
@@ -50,27 +51,42 @@ class ExpenseLineItemSerializer(
             "before_event_payment_percentage",
             "after_event_payment_percentage",
         ]
-        extra_kwargs = {"name": {"required": False, "allow_blank": True}}
+        extra_kwargs = {
+            "name": {"required": False, "allow_blank": True},
+            "expense_type": {"required": False},
+        }
+
+    def validate_before_event_percentage_set(self, value):
+        if value is not None and not (0 <= value <= 100):
+            raise serializers.ValidationError("Between 0% and 100%.")
+        return value
 
     def validate(self, data):
-        expense_type = data.get("expense_type") or (
-            self.instance.expense_type if self.instance else None
-        )
-        vendor = data.get("vendor") or (self.instance.vendor if self.instance else None)
-        name = data.get("name") or (self.instance.name if self.instance else None)
-        if expense_type == "vendor" and not vendor:
-            raise serializers.ValidationError(
-                {"vendor": "A vendor is required for vendor-type expenses."}
-            )
-        if expense_type == "item" and not name:
-            raise serializers.ValidationError(
-                {"name": "An item name is required for item-type expenses."}
-            )
+        data = self.validate_basics(data)
         return self.validate_funding(data)
+
+
+def client_display_name(c):
+    """Individual: first and last name; business: its name; else email or
+    phone (fix list 6)."""
+    if c is None:
+        return None
+    if getattr(c, "client_type", "") == "business" and c.business_name:
+        return c.business_name
+    name = f"{c.first_name or ''} {c.last_name or ''}".strip()
+    return (
+        name
+        or c.business_name
+        or getattr(c, "contact_name", "")
+        or c.email
+        or c.phone_number
+        or f"Client {c.pk}"
+    )
 
 
 class EventSerializer(TenantSerializerMixin, serializers.ModelSerializer):
     client_details = serializers.SerializerMethodField()
+    client_name = serializers.SerializerMethodField()
     revenue = serializers.SerializerMethodField()
     total_expenses = serializers.SerializerMethodField()
     profit = serializers.SerializerMethodField()
@@ -81,6 +97,8 @@ class EventSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         write_only=True, required=False, allow_null=True
     )
     invoices_data = serializers.SerializerMethodField()
+    # Task progress on the project (project and tasks redesign).
+    tasks = serializers.SerializerMethodField()
 
     class Meta:
         model = Event
@@ -94,6 +112,8 @@ class EventSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "end_date",
             "invoices",
             "invoices_data",
+            "client",
+            "client_name",
             "client_details",
             "revenue",
             "total_expenses",
@@ -103,17 +123,74 @@ class EventSerializer(TenantSerializerMixin, serializers.ModelSerializer):
             "created_at",
             "updated_at",
             "feedback_template_id",
+            "tasks",
         ]
         read_only_fields = ["created_at", "updated_at", "organization"]
         extra_kwargs = {
             "invoices": {"required": False},
         }
 
+    def get_tasks(self, obj):
+        """Top-level tasks: how many, done, late, and the next one due.
+        Uses the list's annotations when present (no query per row)."""
+        from django.utils import timezone
+
+        if hasattr(obj, "tasks_total"):
+            total, done, late = obj.tasks_total, obj.tasks_done, obj.tasks_late
+            next_task = None
+        else:
+            now = timezone.now()
+            top = obj.tasks.filter(parent_task__isnull=True)
+            total = top.count()
+            done = top.filter(is_done=True).count()
+            late = top.filter(is_done=False, due_date__lt=now).count()
+            nxt = (
+                top.filter(is_done=False, due_date__isnull=False)
+                .order_by("due_date")
+                .first()
+            )
+            next_task = (
+                {"task_id": nxt.task_id, "name": nxt.name, "due_date": nxt.due_date}
+                if nxt
+                else None
+            )
+        return {
+            "total": total,
+            "done": done,
+            "open": total - done,
+            "late": late,
+            "next": next_task,
+        }
+
+    def _client(self, obj):
+        if obj.client_id:
+            return obj.client
+        first_invoice = obj.invoices.filter(client__isnull=False).first()
+        return first_invoice.client if first_invoice else None
+
     def get_client_details(self, obj):
-        first_invoice = obj.invoices.first()
-        if first_invoice and first_invoice.client:
-            return ClientSerializer(first_invoice.client).data
-        return None
+        c = self._client(obj)
+        return ClientSerializer(c).data if c else None
+
+    def get_client_name(self, obj):
+        return client_display_name(self._client(obj))
+
+    def validate_client(self, value):
+        user = getattr(self.context.get("request"), "user", None)
+        org = getattr(user, "organization", None)
+        if value is not None and org is not None and value.organization_id != org.pk:
+            raise serializers.ValidationError("Client not found.")
+        return value
+
+    def validate(self, data):
+        start = data.get("start_date", getattr(self.instance, "start_date", None))
+        end = data.get("end_date", getattr(self.instance, "end_date", None))
+        # Fix list 24.
+        if start and end and end < start:
+            raise serializers.ValidationError(
+                {"end_date": "The end date can't be before the start date."}
+            )
+        return data
 
     def get_invoices_data(self, obj):
         return [
@@ -126,7 +203,10 @@ class EventSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         ]
 
     def get_revenue(self, obj):
-        return sum(inv.total_amount for inv in obj.invoices.all())
+        # Cancelled invoices and credit notes (refunds) don't count (fix 7).
+        return sum(
+            inv.net_total for inv in obj.invoices.all() if inv.status != "cancelled"
+        )
 
     def get_total_expenses(self, obj):
         # A rejected claim isn't a company cost.
@@ -143,7 +223,11 @@ class EventSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         return revenue - expenses
 
     def get_amount_received(self, obj):
-        return sum(inv.amount_paid or 0 for inv in obj.invoices.all())
+        return sum(
+            max(0, (inv.amount_paid or 0) - inv.refunded)
+            for inv in obj.invoices.all()
+            if inv.status != "cancelled"
+        )
 
     def get_amount_unpaid(self, obj):
         return max(0, self.get_revenue(obj) - self.get_amount_received(obj))
@@ -154,6 +238,12 @@ class EventSerializer(TenantSerializerMixin, serializers.ModelSerializer):
         event = super().create(validated_data)
         if invoices:
             event.invoices.set(invoices)
+        # No client chosen: take it from a linked invoice (fix list 6).
+        if not event.client_id:
+            inv = event.invoices.filter(client__isnull=False).first()
+            if inv:
+                event.client_id = inv.client_id
+                event.save(update_fields=["client"])
         if feedback_template_id:
             try:
                 form = FeedbackForm.objects.get(
@@ -190,6 +280,10 @@ class ChecklistTaskSerializer(TenantSerializerMixin, serializers.ModelSerializer
     # Who does it, and whether it's past its date (issue 79).
     assigned_to_name = serializers.SerializerMethodField()
     is_late = serializers.SerializerMethodField()
+    # For the all-projects task list.
+    event_name = serializers.CharField(source="event.name", read_only=True)
+    event_status = serializers.CharField(source="event.status", read_only=True)
+    event_start_date = serializers.DateField(source="event.start_date", read_only=True)
 
     def get_assigned_to_name(self, obj):
         u = obj.assigned_to
@@ -224,6 +318,9 @@ class ChecklistTaskSerializer(TenantSerializerMixin, serializers.ModelSerializer
         fields = [
             "task_id",
             "event",
+            "event_name",
+            "event_status",
+            "event_start_date",
             "checklist_type",
             "parent_task",
             "name",

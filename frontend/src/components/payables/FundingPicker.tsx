@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Building2, Clock, UserRound } from "lucide-react";
+import { Building2, Clock, HandCoins, UserRound } from "lucide-react";
 import { PayablesService } from "../../api";
 import { cn } from "@/src/utils";
 import type { Creditor, FundingSource } from "../../types";
@@ -337,23 +337,37 @@ export function FundingBadge({
     tone = "bg-emerald-500/10 text-emerald-600";
   }
   const cls = cn(
-    "inline-block px-2 py-0.5 rounded-md text-[10px] font-bold tracking-wide",
+    "inline-block px-2 py-1 rounded-md text-[11px] font-bold tracking-wide",
     tone,
   );
   if (onPay && status === "approved") {
+    const owed = Number(expense.amount_outstanding) > 0;
     return (
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onPay();
-        }}
-        className={cn(cls, "hover:ring-1 hover:ring-current")}
-        title="See payments and pay back"
-      >
-        {text}
-        {Number(expense.amount_outstanding) > 0 ? " · Pay back" : " · View"}
-      </button>
+      <span className="inline-flex flex-wrap items-center gap-2">
+        <span className={cls}>{text}</span>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onPay();
+          }}
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-lg font-bold transition-all",
+            owed
+              ? "px-3 py-1.5 text-xs bg-brand-primary text-white shadow-sm shadow-brand-primary/20 hover:opacity-90"
+              : "px-2 py-0.5 text-[11px] text-emerald-600 hover:underline",
+          )}
+          title={owed ? "Record a payment to them" : "See the payments"}
+        >
+          {owed ? (
+            <>
+              <HandCoins className="w-3.5 h-3.5" /> Pay back
+            </>
+          ) : (
+            "View payments"
+          )}
+        </button>
+      </span>
     );
   }
   return <span className={cls}>{text}</span>;

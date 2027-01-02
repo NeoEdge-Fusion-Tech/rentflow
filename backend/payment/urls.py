@@ -5,6 +5,8 @@ from .views import (
     InvoiceViewSet,
     PublicInvoiceDetailAPIView,
     PublicInvoicePdfAPIView,
+    PublicQuotationDetailAPIView,
+    PublicQuotationPdfAPIView,
     QuotationViewSet,
     ReceiptViewSet,
     PaystackWebhookView,
@@ -46,6 +48,16 @@ urlpatterns = [
         "public/invoices/<uuid:share_token>/pdf/",
         PublicInvoicePdfAPIView.as_view(),
         name="public-invoice-pdf",
+    ),
+    path(
+        "public/quotations/<uuid:share_token>/",
+        PublicQuotationDetailAPIView.as_view(),
+        name="public-quotation-detail",
+    ),
+    path(
+        "public/quotations/<uuid:share_token>/pdf/",
+        PublicQuotationPdfAPIView.as_view(),
+        name="public-quotation-pdf",
     ),
     path("", include(router.urls)),
 ]

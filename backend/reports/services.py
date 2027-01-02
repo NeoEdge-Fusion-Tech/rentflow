@@ -398,3 +398,22 @@ def announce_reports(org, year, reports, send_email=None):
         if EmailService.send(u.email, subject, body_text, body_html, attachments):
             emailed += 1
     return len(recipients), emailed
+
+
+def refresh_saved_years(org, dates):
+    """Rebuild the saved yearly reports of the years these dates fall in,
+    e.g. after an expense's date changed (fix list 5). Years without a saved
+    report, and the current year, are left alone."""
+    if org is None:
+        return
+    years = {d.year for d in dates if d}
+    saved = set(
+        AnnualReport.objects.filter(organization=org, year__in=years).values_list(
+            "year", flat=True
+        )
+    )
+    for year in sorted(saved):
+        try:
+            ensure_annual_reports(org, year, trigger="manual", force=True, notify=False)
+        except ValueError:
+            continue

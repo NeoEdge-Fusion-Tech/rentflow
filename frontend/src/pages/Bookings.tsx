@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { ClientPicker } from "../components/ClientPicker";
 import { ActionMenu } from "../components/ActionMenu";
 import {
   DateFilterBar,
@@ -10,6 +11,7 @@ import {
 import { RevenueDisplay } from "../components/RevenueDisplay";
 import { createPortal } from "react-dom";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { BookingHandoverPanel } from "../components/BookingHandoverPanel";
 import { motion, AnimatePresence } from "framer-motion";
 import { useNotification } from "../context/NotificationContext";
 import {
@@ -82,6 +84,13 @@ import {
 
 const extractErrorMessage = (e: any, defaultMsg = "An error occurred") =>
   apiErrorMessage(e, defaultMsg);
+
+// Set only by checking items out and in (fix list 1).
+const HANDOVER_LABELS: Record<string, string> = {
+  picked_up: "Picked Up",
+  returned: "Returned",
+  returned_incomplete: "Return Incomplete",
+};
 
 // Anything on the booking has been picked up (even if back since).
 const wentOut = (b: any) =>
@@ -1163,9 +1172,10 @@ export function Bookings() {
   const grandTotal = Math.max(0, totalBeforeDiscount - discountVal);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
+    // Nothing may push the page sideways on a phone (fix list 23).
+    <div className="space-y-6 min-w-0 max-w-full overflow-x-clip">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
+        <div className="min-w-0">
           <h1 className="text-2xl font-bold text-[var(--text-main)]">
             Booking Management
           </h1>
@@ -1196,12 +1206,12 @@ export function Bookings() {
             color: "amber",
           },
           {
-            label: "Booked",
-            value: stats?.booking_stats?.booked,
+            label: "Reserved",
+            value: stats?.booking_stats?.reserved,
             color: "violet",
           },
           {
-            label: "Confirmed",
+            label: "Booked",
             value: stats?.booking_stats?.confirmed,
             color: "blue",
           },
@@ -1795,26 +1805,19 @@ export function Bookings() {
                         <label className="block text-xs font-bold text-[var(--text-muted)] uppercase mb-2 ml-1">
                           Client Selection
                         </label>
-                        <select
+                        <ClientPicker
+                          clients={clients}
                           value={formData.client_id}
-                          onChange={(e) =>
+                          onChange={(clientId) =>
                             setFormData({
                               ...formData,
-                              client_id: e.target.value,
+                              client_id: clientId ? String(clientId) : "",
                             })
                           }
-                          className="w-full h-12 px-4 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-2xl outline-none focus:ring-4 focus:ring-brand-primary/5 focus:border-brand-primary text-sm font-medium text-[var(--text-main)] transition-all"
-                        >
-                          <option value="">Choose a client...</option>
-                          {clients.map((c) => (
-                            <option
-                              key={c.client_id}
-                              value={String(c.client_id)}
-                            >
-                              {c.business_name}
-                            </option>
-                          ))}
-                        </select>
+                          onClientCreated={(client) =>
+                            setClients((prev) => [...prev, client])
+                          }
+                        />
                       </div>
 
                       <div className="space-y-2">
@@ -2110,7 +2113,11 @@ export function Bookings() {
                                   <div
                                     className={cn(
                                       "w-2 h-2 rounded-full",
-                                      item.selected_unit_ids?.length > 0
+                                      item.selected_unit_ids?.length > 0 &&
+                                        !(
+                                          item.available_qty <
+                                          item.quantity_booked
+                                        )
                                         ? "bg-emerald-500"
                                         : item.available_qty <
                                             item.quantity_booked
@@ -2121,7 +2128,11 @@ export function Bookings() {
                                   <span
                                     className={cn(
                                       "text-[11px] font-black uppercase tracking-tight",
-                                      item.selected_unit_ids?.length > 0
+                                      item.selected_unit_ids?.length > 0 &&
+                                        !(
+                                          item.available_qty <
+                                          item.quantity_booked
+                                        )
                                         ? "text-emerald-600"
                                         : item.available_qty <
                                             item.quantity_booked
@@ -2131,7 +2142,11 @@ export function Bookings() {
                                   >
                                     {formData.pickup_date &&
                                     formData.return_date
-                                      ? item.selected_unit_ids?.length > 0
+                                      ? item.selected_unit_ids?.length > 0 &&
+                                        !(
+                                          item.available_qty <
+                                          item.quantity_booked
+                                        )
                                         ? "UNIT ASSIGNED"
                                         : item.available_qty <
                                             item.quantity_booked
@@ -2505,25 +2520,7 @@ export function Bookings() {
                               value="confirmed"
                               className="bg-[var(--bg-surface)] text-[var(--text-main)]"
                             >
-                              Confirmed
-                            </option>
-                            <option
-                              value="picked_up"
-                              className="bg-[var(--bg-surface)] text-[var(--text-main)]"
-                            >
-                              Picked Up
-                            </option>
-                            <option
-                              value="returned"
-                              className="bg-[var(--bg-surface)] text-[var(--text-main)]"
-                            >
-                              Returned
-                            </option>
-                            <option
-                              value="returned_incomplete"
-                              className="bg-[var(--bg-surface)] text-[var(--text-main)]"
-                            >
-                              Return Incomplete
+                              Booked
                             </option>
                             <option
                               value="cancelled"
@@ -2709,7 +2706,8 @@ export function Bookings() {
                         Status:
                       </span>{" "}
                       <span className="font-black text-black uppercase tracking-widest">
-                        {selectedBooking.status}
+                        {STATUS_LABELS[selectedBooking.status] ||
+                          selectedBooking.status}
                       </span>
                     </p>
                   </div>
@@ -2990,6 +2988,28 @@ export function Bookings() {
                       <p className="text-sm font-bold text-[var(--text-main)]">
                         {selectedBooking.client_name}
                       </p>
+                      {/* The customer's phone and email (fix list 14). */}
+                      {(selectedBooking.client_phone ||
+                        selectedBooking.contact_phone) && (
+                        <a
+                          href={`tel:${
+                            selectedBooking.client_phone ||
+                            selectedBooking.contact_phone
+                          }`}
+                          className="block text-xs font-semibold text-brand-primary hover:underline"
+                        >
+                          {selectedBooking.client_phone ||
+                            selectedBooking.contact_phone}
+                        </a>
+                      )}
+                      {selectedBooking.client_email && (
+                        <a
+                          href={`mailto:${selectedBooking.client_email}`}
+                          className="block text-xs font-semibold text-brand-primary hover:underline break-all"
+                        >
+                          {selectedBooking.client_email}
+                        </a>
+                      )}
                     </div>
                     <div>
                       <div className="flex flex-wrap gap-2">
@@ -3739,7 +3759,12 @@ export function Bookings() {
                                           <div
                                             className={cn(
                                               "w-1.5 h-1.5 rounded-full",
-                                              item.selected_unit_ids?.length > 0
+                                              item.selected_unit_ids?.length >
+                                                0 &&
+                                                !(
+                                                  item.available_qty <
+                                                  item.quantity_booked
+                                                )
                                                 ? "bg-emerald-500"
                                                 : item.available_qty <
                                                     item.quantity_booked
@@ -3750,7 +3775,12 @@ export function Bookings() {
                                           <span
                                             className={cn(
                                               "text-[9px] font-black uppercase tracking-tight",
-                                              item.selected_unit_ids?.length > 0
+                                              item.selected_unit_ids?.length >
+                                                0 &&
+                                                !(
+                                                  item.available_qty <
+                                                  item.quantity_booked
+                                                )
                                                 ? "text-emerald-600"
                                                 : item.available_qty <
                                                     item.quantity_booked
@@ -3758,7 +3788,12 @@ export function Bookings() {
                                                   : "text-emerald-600",
                                             )}
                                           >
-                                            {item.selected_unit_ids?.length > 0
+                                            {item.selected_unit_ids?.length >
+                                              0 &&
+                                            !(
+                                              item.available_qty <
+                                              item.quantity_booked
+                                            )
                                               ? "UNIT ASSIGNED"
                                               : item.available_qty <
                                                   item.quantity_booked
@@ -4363,6 +4398,14 @@ export function Bookings() {
                           </button>
                         </div>
 
+                        <BookingHandoverPanel
+                          booking={selectedBooking}
+                          onChanged={(b) => {
+                            setSelectedBooking(b);
+                            fetchBookings();
+                          }}
+                        />
+
                         {/* Amount Paid Update Row */}
                         <div className="flex flex-wrap gap-2 p-3 bg-[var(--bg-app)] rounded-2xl border border-[var(--border-soft)]">
                           <div className="flex-1 min-w-[140px] space-y-1">
@@ -4402,26 +4445,20 @@ export function Bookings() {
                                   value="confirmed"
                                   className="bg-[var(--bg-surface)]"
                                 >
-                                  Confirmed
+                                  Booked
                                 </option>
-                                <option
-                                  value="picked_up"
-                                  className="bg-[var(--bg-surface)]"
-                                >
-                                  Picked Up
-                                </option>
-                                <option
-                                  value="returned"
-                                  className="bg-[var(--bg-surface)]"
-                                >
-                                  Returned
-                                </option>
-                                <option
-                                  value="returned_incomplete"
-                                  className="bg-[var(--bg-surface)]"
-                                >
-                                  Return Incomplete
-                                </option>
+                                {/* Picked up / returned follow the check
+                                    out and check in (fix list 1). */}
+                                {HANDOVER_LABELS[selectedBooking.status] && (
+                                  <option
+                                    value={selectedBooking.status}
+                                    disabled
+                                    className="bg-[var(--bg-surface)]"
+                                  >
+                                    {HANDOVER_LABELS[selectedBooking.status]}{" "}
+                                    (set by check out / check in)
+                                  </option>
+                                )}
                                 {/* Once items have gone out, it ends
                                     with a check in ("Booking cancelled"),
                                     never by cancelling. */}

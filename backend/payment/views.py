@@ -902,6 +902,65 @@ class PublicInvoicePdfAPIView(APIView):
         return response
 
 
+def _public_quotation(share_token):
+    return (
+        Quotation.objects.select_related(
+            "client", "organization", "currency", "bank_account"
+        )
+        .prefetch_related("line_items")
+        .filter(share_token=share_token)
+        .first()
+    )
+
+
+class PublicQuotationDetailAPIView(APIView):
+    """Public: the client's view of a shared quotation."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request, share_token):
+        from .serializers import QuotationSerializer
+
+        quotation = _public_quotation(share_token)
+        if not quotation:
+            return Response({"detail": "Quotation not found."}, status=404)
+        data = QuotationSerializer(quotation, context={"request": request}).data
+        org = quotation.organization
+        if org:
+            data["organization_primary_color"] = org.primary_color
+            data["organization_email"] = org.email
+            data["organization_phone"] = org.phone_number
+            data["organization_address"] = org.address
+        return Response(data)
+
+
+class PublicQuotationPdfAPIView(APIView):
+    """Public: view or download a shared quotation's PDF."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request, share_token):
+        from .utils import generate_quotation_pdf
+
+        quotation = _public_quotation(share_token)
+        if not quotation:
+            return Response({"detail": "Quotation not found."}, status=404)
+        filename = f"quotation_{quotation.quotation_number}.pdf"
+        is_download = request.query_params.get("download") in ("1", "true", "yes")
+        response = FileResponse(
+            generate_quotation_pdf(quotation),
+            as_attachment=is_download,
+            filename=filename,
+            content_type="application/pdf",
+        )
+        disposition = "attachment" if is_download else "inline"
+        response["Content-Disposition"] = f'{disposition}; filename="{filename}"'
+        response["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        return response
+
+
 class QuotationViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = Quotation.objects.all()
     serializer_class = QuotationSerializer
@@ -1098,6 +1157,14 @@ class QuotationViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 {"error": "This quotation has already been converted to an invoice."},
                 status=400,
             )
+        if not quotation.line_items.exists():
+            return Response(
+                {
+                    "error": "This quotation has no line items. Edit it and "
+                    "add at least one before converting it."
+                },
+                status=400,
+            )
 
         invoice = Invoice(
             client=quotation.client,
@@ -1183,6 +1250,28 @@ class ReceiptViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
             )
         except Exception as e:
             return Response({"error": str(e)}, status=400)
+
+    @action(detail=False, methods=["post"])
+    def send(self, request):
+        """POST {payment_id, email?}: email the client the receipt for a
+        payment (part or full), as a PDF. Makes the receipt first if there
+        isn't one. `email` defaults to the client's."""
+        from .receipt_email import send_receipt
+
+        payment = Payment.objects.filter(
+            pk=request.data.get("payment_id"),
+            organization=request.user.organization,
+            status="completed",
+        ).first()
+        if payment is None:
+            return Response({"error": "Payment not found."}, status=404)
+        try:
+            receipt = send_receipt(
+                payment, request.user, (request.data.get("email") or "").strip()
+            )
+        except ValueError as e:
+            return Response({"error": str(e)}, status=400)
+        return Response(ReceiptSerializer(receipt).data)
 
     @action(detail=True, methods=["get"])
     def download(self, request, pk=None):
@@ -1399,6 +1488,11 @@ class GeneralExpenseViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 }
             )
         instance.delete()
+
+    def perform_update(self, serializer):
+        from events.views import _save_and_refresh_reports
+
+        _save_and_refresh_reports(serializer)
 
     def perform_create(self, serializer):
         user = self.request.user

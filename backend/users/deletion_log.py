@@ -39,7 +39,7 @@ TRACKED = {
         "Booking",
         lambda o: (
             f"#{o.booking_id} {o.booking_title or ''}".strip(),
-            {"status": o.status, "total": _money(o.total_price)},
+            {"status": o.status, "total": _money(o.total_amount)},
         ),
     ),
     "product": ("inventory", "Product", lambda o: (o.name, {})),

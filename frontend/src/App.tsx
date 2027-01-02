@@ -143,6 +143,7 @@ function AppLayout() {
     ].includes(location.pathname) ||
     location.pathname.startsWith("/f/") ||
     location.pathname.startsWith("/i/") ||
+    location.pathname.startsWith("/q/") ||
     location.pathname.startsWith("/b/") ||
     location.pathname.startsWith("/marketplace") ||
     location.pathname.startsWith("/public/store/") ||
@@ -158,6 +159,7 @@ function AppLayout() {
     location.pathname === "/budget-calculator" ||
     location.pathname.startsWith("/f/") ||
     location.pathname.startsWith("/i/") ||
+    location.pathname.startsWith("/q/") ||
     location.pathname.startsWith("/b/") ||
     location.pathname.startsWith("/marketplace") ||
     location.pathname.startsWith("/public/store/") ||
@@ -297,7 +299,7 @@ function AppLayout() {
   if (isAuthRoute) {
     return (
       <div className="flex flex-col min-h-screen bg-[var(--bg-app)] transition-colors duration-300">
-        <PwaBanner />
+        <PwaBanner showInstall={false} />
         <div className="flex-1 flex flex-col">
           <Routes>
             <Route path="/" element={<Landing />} />
@@ -322,6 +324,10 @@ function AppLayout() {
             <Route path="/onboarding" element={<Onboarding />} />
             <Route path="/f/:uuid" element={<PublicFeedback />} />
             <Route path="/i/:token" element={<PublicInvoiceView />} />
+            <Route
+              path="/q/:token"
+              element={<PublicInvoiceView kind="quotation" />}
+            />
             <Route path="/b/:token" element={<CustomerBooking />} />
 
             {/* Public Rentals / Marketplace */}

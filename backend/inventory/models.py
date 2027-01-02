@@ -568,6 +568,11 @@ class Booking(models.Model):
         related_name="updated_bookings",
     )
 
+    def __str__(self):
+        # Shown in delete messages and the deletion log (fix list 22).
+        title = (self.booking_title or "").strip()
+        return f"Booking #{self.booking_id}" + (f" {title}" if title else "")
+
     def save(self, *args, **kwargs):
         # Auto-update payment status based on amount_paid
         if self.total_amount <= 0:
@@ -838,6 +843,8 @@ class HandoverCheck(models.Model):
     quantity = models.PositiveIntegerField(default=1)
     # Of `quantity`, how many came back damaged (check in only).
     quantity_damaged = models.PositiveIntegerField(default=0)
+    # Of the check in, how many never came back (so it can be undone).
+    quantity_lost = models.PositiveIntegerField(default=0)
     note = models.TextField(blank=True, null=True)
     # Any part missing or damaged.
     has_issues = models.BooleanField(default=False)
@@ -963,11 +970,11 @@ def handover_status(booking):
         if booking.return_reason == "cancelled":
             return "cancelled"
         return "returned_incomplete" if incomplete else "returned"
-    # Something is still with the client. A short return (188 of 200) stays
-    # "picked up": the rest is still out.
-    if booking.status in ("reserved", "confirmed"):
-        return "picked_up"
-    return None
+    # Something is still with the client: "return incomplete" once part of
+    # it is back (188 of 200), "picked up" until then.
+    if total_returned > 0:
+        return "returned_incomplete"
+    return "picked_up"
 
 
 def sync_booking_status(booking):

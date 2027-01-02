@@ -9,6 +9,7 @@ import {
   ChevronDown,
   Copy,
   ArrowRightCircle,
+  Share2,
 } from "lucide-react";
 import {
   QuotationService,
@@ -17,6 +18,7 @@ import {
   readIssueResult,
 } from "../api";
 import { useNotification } from "../context/NotificationContext";
+import { copyText, quotationLink } from "../utils/shareLink";
 
 export function QuotationPreview() {
   const { id } = useParams();
@@ -194,6 +196,20 @@ export function QuotationPreview() {
             >
               <Download className="w-4 h-4" /> Download
             </button>
+            {quotation.share_token && (
+              <button
+                onClick={async () => {
+                  await copyText(quotationLink(quotation.share_token));
+                  showNotification(
+                    "Quotation link copied. Send it to your client.",
+                    "success",
+                  );
+                }}
+                className="px-3 py-2 bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] font-bold rounded-lg hover:bg-[var(--bg-app)] transition-colors text-sm flex items-center gap-1.5"
+              >
+                <Share2 className="w-4 h-4" /> Copy link
+              </button>
+            )}
             {!isConverted && (
               <button
                 onClick={handleConvert}

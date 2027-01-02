@@ -370,6 +370,19 @@ class Client(models.Model):
         related_name="updated_clients",
     )
 
+    def __str__(self):
+        # Shown in delete messages and the deletion log (fix list 22).
+        name = f"{self.first_name or ''} {self.last_name or ''}".strip()
+        if self.client_type == "business" and self.business_name:
+            name = self.business_name
+        return (
+            name
+            or self.business_name
+            or self.email
+            or self.phone_number
+            or f"Client {self.pk}"
+        )
+
 
 class Vendor(models.Model):
     organization = models.ForeignKey(
@@ -381,7 +394,8 @@ class Vendor(models.Model):
     contact_name = models.CharField(max_length=255, blank=True, null=True)
     contact_email = models.EmailField(blank=True, null=True)
     contact_phone = models.CharField(max_length=20, blank=True, null=True)
-    service = models.CharField(max_length=255)
+    # What they do: optional (drivers and loaders are saved here too).
+    service = models.CharField(max_length=255, blank=True, default="")
     description = models.TextField(blank=True, null=True)
     status = models.CharField(
         max_length=20,

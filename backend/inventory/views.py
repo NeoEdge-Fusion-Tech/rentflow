@@ -439,7 +439,14 @@ class BookingFilter(django_filters.FilterSet):
 
     class Meta:
         model = Booking
-        fields = ["status", "payment_status", "delivery_mode", "client", "overdue"]
+        fields = [
+            "status",
+            "payment_status",
+            "delivery_mode",
+            "client",
+            "overdue",
+            "needs_check_in",
+        ]
 
     # Out with the client after the return date (issue 55).
     overdue = django_filters.BooleanFilter(method="filter_overdue")
@@ -448,6 +455,21 @@ class BookingFilter(django_filters.FilterSet):
         if not value:
             return queryset
         return queryset.filter(status="picked_up", return_date__lt=timezone.now())
+
+    # Marked returned by hand while stock is still out (fix list 1).
+    needs_check_in = django_filters.BooleanFilter(method="filter_needs_check_in")
+
+    def filter_needs_check_in(self, queryset, name, value):
+        if not value:
+            return queryset
+        return (
+            queryset.filter(status__in=["returned", "returned_incomplete"])
+            .annotate(
+                _out=Sum("items__total_picked_up"),
+                _back=Sum("items__total_returned"),
+            )
+            .filter(_out__gt=F("_back"))
+        )
 
 
 class BookingViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
@@ -461,6 +483,41 @@ class BookingViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         if problem:
             return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
         return super().destroy(request, *args, **kwargs)
+
+    @action(detail=True, methods=["post"], url_path="check-in-all")
+    def check_in_all(self, request, pk=None):
+        """Everything that's out is back in good condition (fix list 1)."""
+        from . import handover_actions
+
+        booking = self.get_object()
+        why, note, ask = ScanItemAPIView._return_reason(request, booking)
+        if ask:
+            return ask
+        try:
+            n = handover_actions.check_in_all(booking, request.user)
+        except handover_actions.HandoverError as e:
+            return Response({"error": str(e)}, status=400)
+        ScanItemAPIView._save_return_reason(booking, why, note, request.user)
+        booking = self.get_queryset().get(pk=booking.pk)
+        return Response(
+            {
+                "message": f"{n} checked in, all in good condition.",
+                "booking": self.get_serializer(booking).data,
+            }
+        )
+
+    @action(detail=True, methods=["post"], url_path="undo-handover")
+    def undo_handover(self, request, pk=None):
+        """Undo the latest check out or check in, made by mistake."""
+        from . import handover_actions
+
+        booking = self.get_object()
+        try:
+            what = handover_actions.undo_last(booking, request.user)
+        except handover_actions.HandoverError as e:
+            return Response({"error": str(e)}, status=400)
+        booking = self.get_queryset().get(pk=booking.pk)
+        return Response({"message": what, "booking": self.get_serializer(booking).data})
 
     @action(detail=True, methods=["get"], url_path="delete-check")
     def delete_check(self, request, pk=None):
@@ -542,7 +599,17 @@ class BookingViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         serializer.instance = self.get_queryset().get(pk=serializer.instance.pk)
 
     def perform_create(self, serializer):
+        from rest_framework.exceptions import ValidationError
+
         user = self.request.user
+        # A new booking hasn't gone out yet (fix list 1).
+        if serializer.validated_data.get("status") in HANDOVER_ONLY:
+            raise ValidationError(
+                {
+                    "error": "A new booking starts as a request or booked; "
+                    "check the items out once it's saved."
+                }
+            )
         if (
             not user.is_superuser
             and hasattr(user, "organization")
@@ -630,15 +697,15 @@ class BookingViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         if wants == "cancelled" and before != "cancelled":
             if store_flow.was_picked_up(booking):
                 raise ValidationError({"error": store_flow.PICKED_UP_CANT_CANCEL})
-        if wants == "picked_up" and before != "picked_up":
-            out = sum(i.total_picked_up or 0 for i in booking.items.all())
-            if out == 0:
-                raise ValidationError(
-                    {
-                        "error": "Check the items out first (Check out, or the "
-                        "Validator): that marks it picked up and moves the stock."
-                    }
-                )
+        # Picked up, returned and return incomplete follow the check out and
+        # check in (fix list 1): they can't be chosen by hand.
+        if wants in HANDOVER_ONLY and wants != before:
+            raise ValidationError(
+                {
+                    "error": "Check the items out or in instead (Check out "
+                    "items / Check in items): the status follows the stock."
+                }
+            )
         if booking.source == "store" and wants and wants != before:
             if wants == "cancelled" and before not in store_flow.ENDED:
                 serializer.validated_data.pop("status")
@@ -1132,6 +1199,9 @@ def note_lost(booking_unit, unit, qty):
     booking.save(update_fields=["comments"])
 
 
+HANDOVER_ONLY = ("picked_up", "returned", "returned_incomplete")
+
+
 class ScanItemAPIView(APIView):
     permission_classes = [permissions.IsAuthenticated, HasPaidSubscription]
 
@@ -1569,6 +1639,7 @@ class ScanItemAPIView(APIView):
                     request.user,
                     request.data.get("checklist_note", ""),
                     damaged=q_damaged,
+                    lost=q_lost,
                 )
 
                 booking_unit.quantity_returned_good += q_good
@@ -1687,6 +1758,7 @@ class ScanItemAPIView(APIView):
                     request.user,
                     request.data.get("checklist_note", ""),
                     damaged=1 if condition in ("damaged", "lost") else 0,
+                    lost=1 if condition == "lost" else 0,
                 )
 
                 if condition == "lost":

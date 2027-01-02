@@ -756,6 +756,71 @@ class ClientViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
         serializer.save(updated_by=self.request.user)
 
 
+def _vendor_payments(vendor, params):
+    """Money paid to a vendor: company-paid costs (in full, or the part paid
+    now) on the expense's date, and pay backs (part payments included) on
+    their own date. ?start=&end= (YYYY-MM-DD) narrow it."""
+    from datetime import date as date_cls
+    from decimal import Decimal
+
+    from events.models import ExpenseLineItem
+    from payables.models import Creditor, RepaymentAllocation
+    from payment.models import GeneralExpense
+
+    def parse(v):
+        try:
+            return date_cls.fromisoformat(v) if v else None
+        except ValueError:
+            return None
+
+    start, end = parse(params.get("start")), parse(params.get("end"))
+    rows = []
+    for model, kind in ((ExpenseLineItem, "project"), (GeneralExpense, "general")):
+        qs = model.objects.filter(vendor=vendor, funding_source="company").exclude(
+            claim_status="rejected"
+        )
+        if kind == "project":
+            qs = qs.select_related("event")
+        for e in qs:
+            amount = Decimal(e.paid_now if e.is_part_paid else e.amount or 0)
+            if amount <= 0:
+                continue
+            event = getattr(e, "event", None) if kind == "project" else None
+            rows.append(
+                {
+                    "date": e.date or e.created_at.date(),
+                    "amount": str(amount),
+                    "what": e.name,
+                    "project": event.name if event else None,
+                    "event_id": event.pk if event else None,
+                    "type": "part_paid" if e.is_part_paid else "paid",
+                }
+            )
+    creditors = Creditor.objects.filter(vendor=vendor)
+    for a in RepaymentAllocation.objects.filter(
+        repayment__creditor__in=creditors
+    ).select_related("repayment", "event_expense__event", "general_expense"):
+        exp = a.event_expense or a.general_expense
+        event = a.event_expense.event if a.event_expense_id else None
+        rows.append(
+            {
+                "date": a.repayment.date,
+                "amount": str(a.amount),
+                "what": exp.name if exp else "Pay back",
+                "project": event.name if event else None,
+                "event_id": event.pk if event else None,
+                "type": "pay_back",
+            }
+        )
+    rows = [
+        r
+        for r in rows
+        if (not start or r["date"] >= start) and (not end or r["date"] <= end)
+    ]
+    rows.sort(key=lambda r: r["date"], reverse=True)
+    return rows
+
+
 class VendorViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
     queryset = Vendor.objects.all()
     serializer_class = VendorSerializer
@@ -833,8 +898,14 @@ class VendorViewSet(TenantIsolationMixin, viewsets.ModelViewSet):
                 ),
                 Decimal("0"),
             )
+            payments = _vendor_payments(vendor, request.query_params)
             data["spent"] = str(spent)
             data["owed"] = str(owed)
+            # Fix list 2: every payment made to them, with "Paid so far".
+            data["payments"] = payments
+            data["paid"] = str(
+                sum((Decimal(p["amount"]) for p in payments), Decimal("0"))
+            )
             data["currency_symbol"] = getattr(
                 getattr(org, "currency", None), "symbol", ""
             )

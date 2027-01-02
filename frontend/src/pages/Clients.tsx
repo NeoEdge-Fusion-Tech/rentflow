@@ -44,6 +44,15 @@ export function Clients() {
   const [editingClient, setEditingClient] = useState<any>(null);
 
   const [viewingClient, setViewingClient] = useState<any>(null);
+  // /clients?client=ID opens that client (e.g. from a project).
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("client");
+    if (!id) return;
+    ClientService.get(id)
+      .then((r) => setViewingClient(r.data))
+      .catch(() => {});
+    window.history.replaceState(null, "", window.location.pathname);
+  }, []);
   const [customIndustry, setCustomIndustry] = useState("");
 
   // Form State
@@ -233,6 +242,13 @@ export function Clients() {
         }
       } else if (value !== null && value !== "") {
         payload.append(key, value as string);
+      } else if (
+        editingClient &&
+        (editingClient as any)[key] &&
+        key !== "password"
+      ) {
+        // Cleared on purpose (fix list 19): send it empty so it saves.
+        payload.append(key, "");
       }
     });
 

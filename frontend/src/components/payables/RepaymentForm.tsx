@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 import { BankAccountService, PayablesService } from "../../api";
 import { apiError } from "./FundingPicker";
+import {
+  ExpenseProof,
+  type PendingProof,
+  uploadPendingProof,
+} from "../ExpenseProof";
+import { useNotification } from "../../context/NotificationContext";
 import type { CreditorLedger, DebtRow } from "../../types";
 
 interface Props {
@@ -31,6 +37,8 @@ export function RepaymentForm({
   const [bankAccount, setBankAccount] = useState("");
   const [reference, setReference] = useState("");
   const [note, setNote] = useState("");
+  const [proof, setProof] = useState<PendingProof[]>([]);
+  const { showNotification } = useNotification();
   const [accounts, setAccounts] = useState<any[]>([]);
   const [plan, setPlan] = useState<DebtRow[]>([]);
   const [manual, setManual] = useState(false);
@@ -90,7 +98,7 @@ export function RepaymentForm({
     setBusy(true);
     setError(null);
     try {
-      await PayablesService.recordRepayment({
+      const res = await PayablesService.recordRepayment({
         creditor: ledger.creditor_id,
         amount,
         date,
@@ -109,6 +117,22 @@ export function RepaymentForm({
             }
           : {}),
       });
+      // Proof of payment (fix list 3): the record stays even if it fails.
+      if (proof.length && res?.data?.repayment_id) {
+        const failed = await uploadPendingProof(
+          "repayment",
+          res.data.repayment_id,
+          proof,
+        );
+        if (failed.length)
+          showNotification(
+            `Saved, but the proof didn't save: ${failed.join(
+              ", ",
+            )}. Add it from Receipts.`,
+            "warning",
+          );
+      }
+      setProof([]);
       onDone();
     } catch (err) {
       setError(apiError(err, "Couldn't record the repayment"));
@@ -252,6 +276,13 @@ export function RepaymentForm({
           </p>
         )}
       </div>
+
+      <ExpenseProof
+        target="repayment"
+        objectId={null}
+        pending={proof}
+        onPendingChange={setProof}
+      />
 
       {error && <p className="text-sm font-bold text-rose-500">{error}</p>}
 

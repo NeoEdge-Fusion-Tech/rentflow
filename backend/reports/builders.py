@@ -270,6 +270,10 @@ def build_financial_report(org, year=None, period=None):
         .values_list("amount", "payment_date")
     ):
         months[key_of(p.local(dt))]["collected"] += amount or ZERO
+    from analytics.views import refunds
+
+    for amount, dt in refunds(org, p).values_list("amount", "issue_date"):
+        months[key_of(p.local(dt))]["collected"] -= amount or ZERO
 
     project_expenses = [
         e

@@ -26,6 +26,8 @@ FUNDING_FIELDS = [
     "amount_outstanding",
     "can_review",
     "pay_by",
+    "paid_now",
+    "proof_url",
 ]
 
 
@@ -45,6 +47,36 @@ class FundingFieldsMixin(serializers.Serializer):
     amount_repaid = serializers.SerializerMethodField()
     amount_outstanding = serializers.SerializerMethodField()
     can_review = serializers.SerializerMethodField()
+    proof_url = serializers.SerializerMethodField()
+
+    def get_proof_url(self, obj):
+        """The first proof (link or file), for "View proof" (fix list 3)."""
+        from django.contrib.contenttypes.models import ContentType
+
+        from attachments.models import Attachment
+
+        if not obj.pk:
+            return None
+        a = (
+            Attachment.objects.filter(
+                content_type=ContentType.objects.get_for_model(obj),
+                object_id=obj.pk,
+            )
+            .order_by("-pk")
+            .first()
+        )
+        if a is None:
+            return None
+        if a.link:
+            return a.link
+        try:
+            url = a.file.url
+        except Exception:
+            return None
+        request = self.context.get("request")
+        return (
+            request.build_absolute_uri(url) if request and url.startswith("/") else url
+        )
 
     def get_creditor_name(self, obj):
         return obj.creditor.display_name if obj.creditor_id else None
@@ -62,7 +94,7 @@ class FundingFieldsMixin(serializers.Serializer):
     def get_amount_outstanding(self, obj):
         if not obj.is_debt or obj.claim_status != FundedExpense.CLAIM_APPROVED:
             return None
-        return str(max(Decimal("0"), Decimal(obj.amount) - services.repaid_for(obj)))
+        return str(max(Decimal("0"), services.owed(obj) - services.repaid_for(obj)))
 
     def get_can_review(self, obj):
         request = self.context.get("request")
@@ -72,6 +104,33 @@ class FundingFieldsMixin(serializers.Serializer):
             and obj.claim_status == FundedExpense.CLAIM_PENDING
             and services.can_review(request.user, obj)
         )
+
+    def validate_basics(self, data):
+        """What it's for, who was paid and when (fix list 2 and 5)."""
+        inst = self.instance
+
+        def current(field):
+            if field in data:
+                return data[field]
+            return getattr(inst, field) if inst is not None else None
+
+        vendor = current("vendor")
+        name = (current("name") or "").strip()
+        if not vendor and not name:
+            raise serializers.ValidationError(
+                {"name": "Say what it's for, or who it was paid to."}
+            )
+        if vendor is not None:
+            org = self._org()
+            if org is not None and vendor.organization_id != org.pk:
+                raise serializers.ValidationError({"vendor": "Not found."})
+        # The type follows "Paid to": a vendor's own cost, or an item.
+        data["expense_type"] = "vendor" if vendor else "item"
+        if inst is None and not data.get("date"):
+            raise serializers.ValidationError({"date": "Choose the date."})
+        if inst is not None and "date" in data and not data["date"]:
+            raise serializers.ValidationError({"date": "Choose the date."})
+        return data
 
     def _org(self):
         if self.instance is not None:
@@ -94,23 +153,74 @@ class FundingFieldsMixin(serializers.Serializer):
         creditor = current("creditor")
         amount = Decimal(str(current("amount", 0) or 0))
 
+        vendor = current("vendor")
         if funding == FundedExpense.FUNDING_COMPANY:
-            if inst is not None and inst.is_debt and services.repaid_for(inst) > 0:
+            # Part paid now: the rest is owed to the vendor (fix list 4).
+            paid_now = current("paid_now")
+            if paid_now is not None:
+                paid_now = Decimal(str(paid_now))
+                if paid_now < 0:
+                    raise serializers.ValidationError(
+                        {"paid_now": "Paid now can't be below zero."}
+                    )
+                if paid_now > amount:
+                    raise serializers.ValidationError(
+                        {"paid_now": "Paid now can't be more than the amount."}
+                    )
+                if paid_now == amount:
+                    paid_now = None
+            if paid_now is not None and vendor is None:
                 raise serializers.ValidationError(
                     {
-                        "funding_source": "Part of this has already been repaid, so it can't be switched to company funds."
+                        "paid_now": "Choose who it was paid to, so the rest "
+                        "is owed to them."
                     }
                 )
+            repaid = (
+                services.repaid_for(inst)
+                if inst is not None and inst.is_debt
+                else Decimal("0")
+            )
+            if paid_now is None:
+                if repaid > 0:
+                    raise serializers.ValidationError(
+                        {
+                            "funding_source": "Part of this has already been repaid, so it can't be switched to company funds."
+                        }
+                    )
+                data["funding_source"] = funding
+                data["creditor"] = None
+                data["paid_now"] = None
+                data["claim_status"] = FundedExpense.CLAIM_APPROVED
+                data["pay_by"] = None  # nothing owed, nothing to pay by
+                return data
+            if repaid > amount - paid_now:
+                raise serializers.ValidationError(
+                    {
+                        "paid_now": f"{repaid:,.2f} of the rest has already been "
+                        "paid, so paid now can't be more than "
+                        f"{amount - repaid:,.2f}."
+                    }
+                )
+            creditor = services.get_or_create_creditor(
+                org, vendor=vendor, created_by=user
+            )
+            if repaid > 0 and inst.creditor_id != creditor.pk:
+                raise serializers.ValidationError(
+                    {"vendor": "Part of this has been paid to someone else."}
+                )
             data["funding_source"] = funding
-            data["creditor"] = None
+            data["creditor"] = creditor
+            data["paid_now"] = paid_now
+            # The company paid the vendor itself: nothing to approve.
             data["claim_status"] = FundedExpense.CLAIM_APPROVED
-            data["pay_by"] = None  # nothing owed, nothing to pay by
             return data
+        data["paid_now"] = None
 
         # A vendor's own cost bought on credit is owed to that vendor (issue
         # 49), unless an outside person is named. Otherwise debts are owed to
         # an outside person: someone who paid, or who supplied it on credit.
-        vendor = current("vendor") if current("expense_type") == "vendor" else None
+        # "Not yet paid": the person in Paid to is owed (fix list 2).
         on_vendor_credit = funding == FundedExpense.FUNDING_CREDIT and vendor
         if (
             on_vendor_credit

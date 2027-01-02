@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import {
   Plus,
+  ListPlus,
   Trash2,
   Download,
   Copy,
@@ -46,6 +47,33 @@ const CHECKLIST_SECTIONS: {
 interface TaskChecklistPanelProps {
   eventId: number | string;
   eventName?: string;
+  /** The project's dates, to show when each phase happens. */
+  startDate?: string | null;
+  endDate?: string | null;
+  /** Called with the top-level tasks whenever they change. */
+  onTasksChange?: (tasks: any[]) => void;
+}
+
+const dayLabel = (d: string) =>
+  new Date(d + "T00:00:00").toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "short",
+  });
+
+/** When a phase happens, from the project's dates. */
+function phaseHint(
+  key: string,
+  start?: string | null,
+  end?: string | null,
+): string {
+  if (!start) return "";
+  const last = end || start;
+  if (key === "pre_event") return `Before ${dayLabel(start)}`;
+  if (key === "during_event")
+    return last === start
+      ? dayLabel(start)
+      : `${dayLabel(start)} – ${dayLabel(last)}`;
+  return `After ${dayLabel(last)}`;
 }
 
 function SortableTaskWrapper({ id, disabled, children }: any) {
@@ -74,6 +102,9 @@ function SortableTaskWrapper({ id, disabled, children }: any) {
 export function TaskChecklistPanel({
   eventId,
   eventName,
+  startDate,
+  endDate,
+  onTasksChange,
 }: TaskChecklistPanelProps) {
   const { showNotification, showConfirm } = useNotification();
   const sensors = useSensors(
@@ -157,9 +188,26 @@ export function TaskChecklistPanel({
           .catch(console.error),
       ]);
       setIsLoading(false);
+      setLoaded(true);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [eventId]);
+
+  const [hideDone, setHideDone] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    if (loaded) onTasksChange?.(tasks);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tasks, loaded]);
+  const doneCount = tasks.filter((t) => t.is_done).length;
+  const lateCount = tasks.filter((t) => t.is_late).length;
+  const visible = (key: string) =>
+    hideDone
+      ? tasksByType[key].filter((t: any) => !t.is_done)
+      : tasksByType[key];
+  // Subtasks show when there are some, unless folded away.
+  const showSubs = (task: any) =>
+    expandedTasks[task.task_id] ?? task.subtasks?.length > 0;
 
   const tasksByType: Record<string, any[]> = {
     pre_event: [],
@@ -425,22 +473,56 @@ export function TaskChecklistPanel({
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-end gap-2">
-        <button
-          onClick={() => setIsDuplicateOpen(true)}
-          className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl hover:bg-[var(--bg-app)] transition-colors"
-        >
-          <Copy className="w-4 h-4" />{" "}
-          {isChecklistEmpty
-            ? "Duplicate from Project"
-            : "Duplicate to Another Project"}
-        </button>
-        <button
-          onClick={handleDownloadChecklist}
-          className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl hover:bg-[var(--bg-app)] transition-colors"
-        >
-          <Download className="w-4 h-4" /> Download PDF
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="text-sm text-[var(--text-muted)]">
+          {tasks.length === 0 ? (
+            "Plan what needs doing before, during and after the project."
+          ) : (
+            <>
+              <span className="font-bold text-[var(--text-main)]">
+                {doneCount} of {tasks.length} done
+              </span>
+              {lateCount > 0 && (
+                <span className="text-rose-600 font-bold">
+                  {" "}
+                  · {lateCount} late
+                </span>
+              )}
+            </>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {doneCount > 0 && (
+            <button
+              onClick={() => setHideDone((v) => !v)}
+              aria-pressed={hideDone}
+              className={cn(
+                "flex items-center gap-1.5 px-3 py-2 text-xs font-bold border rounded-xl transition-colors",
+                hideDone
+                  ? "bg-brand-primary/10 border-brand-primary/40 text-brand-primary"
+                  : "bg-[var(--bg-surface)] border-[var(--border-soft)] text-[var(--text-main)] hover:bg-[var(--bg-app)]",
+              )}
+            >
+              <Check className="w-4 h-4" />{" "}
+              {hideDone ? "Show done" : "Hide done"}
+            </button>
+          )}
+          <button
+            onClick={() => setIsDuplicateOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl hover:bg-[var(--bg-app)] transition-colors"
+          >
+            <Copy className="w-4 h-4" />{" "}
+            {isChecklistEmpty
+              ? "Duplicate from Project"
+              : "Duplicate to Another Project"}
+          </button>
+          <button
+            onClick={handleDownloadChecklist}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-main)] rounded-xl hover:bg-[var(--bg-app)] transition-colors"
+          >
+            <Download className="w-4 h-4" /> Download PDF
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -449,14 +531,52 @@ export function TaskChecklistPanel({
             key={section.key}
             className="bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-soft)] p-5 space-y-3"
           >
-            <h3 className="font-bold text-[var(--text-main)] text-sm uppercase tracking-wider">
-              {section.label}
-            </h3>
+            {(() => {
+              const all = tasksByType[section.key];
+              const done = all.filter((t: any) => t.is_done).length;
+              const hint = phaseHint(section.key, startDate, endDate);
+              return (
+                <div className="space-y-2">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <h3 className="font-bold text-[var(--text-main)] text-sm uppercase tracking-wider">
+                      {section.label}
+                    </h3>
+                    {all.length > 0 && (
+                      <span
+                        className={cn(
+                          "text-xs font-bold",
+                          done === all.length
+                            ? "text-emerald-600"
+                            : "text-[var(--text-muted)]",
+                        )}
+                      >
+                        {done}/{all.length}
+                      </span>
+                    )}
+                  </div>
+                  {hint && (
+                    <p className="text-[11px] text-[var(--text-muted)] -mt-1">
+                      {hint}
+                    </p>
+                  )}
+                  {all.length > 0 && (
+                    <div className="h-1 rounded-full bg-[var(--border-soft)] overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 rounded-full transition-all"
+                        style={{ width: `${(done / all.length) * 100}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
-            {tasksByType[section.key].length === 0 &&
+            {visible(section.key).length === 0 &&
               addingTaskFor !== section.key && (
                 <p className="text-xs text-[var(--text-muted)]">
-                  No tasks yet.
+                  {tasksByType[section.key].length
+                    ? "All done here."
+                    : "No tasks yet."}
                 </p>
               )}
 
@@ -466,14 +586,14 @@ export function TaskChecklistPanel({
               onDragEnd={(e) => handleTaskDragEnd(section.key, e)}
             >
               <SortableContext
-                items={tasksByType[section.key].map((t: any) => t.task_id)}
+                items={visible(section.key).map((t: any) => t.task_id)}
                 strategy={verticalListSortingStrategy}
               >
-                {tasksByType[section.key].map((task: any) => (
+                {visible(section.key).map((task: any) => (
                   <SortableTaskWrapper
                     key={task.task_id}
                     id={task.task_id}
-                    disabled={editingTaskId === task.task_id}
+                    disabled={hideDone || editingTaskId === task.task_id}
                   >
                     {(dragHandleProps) => (
                       <div className="bg-[var(--bg-app)] rounded-xl border border-[var(--border-subtle)] p-3">
@@ -612,21 +732,46 @@ export function TaskChecklistPanel({
                               )}
                             </div>
                             <div className="flex items-center gap-1 shrink-0">
-                              {task.subtasks?.length > 0 && (
+                              {task.subtasks?.length > 0 ? (
                                 <button
                                   onClick={() =>
                                     setExpandedTasks((prev) => ({
                                       ...prev,
-                                      [task.task_id]: !prev[task.task_id],
+                                      [task.task_id]: !showSubs(task),
                                     }))
                                   }
-                                  className="p-1 text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                                  title={
+                                    showSubs(task)
+                                      ? "Hide subtasks"
+                                      : "Show subtasks"
+                                  }
+                                  className="flex items-center gap-0.5 p-1 text-[10px] font-bold text-[var(--text-muted)] hover:text-[var(--text-main)]"
                                 >
-                                  {expandedTasks[task.task_id] ? (
+                                  {
+                                    task.subtasks.filter((x: any) => x.is_done)
+                                      .length
+                                  }
+                                  /{task.subtasks.length}
+                                  {showSubs(task) ? (
                                     <ChevronDown className="w-4 h-4" />
                                   ) : (
                                     <ChevronRightIcon className="w-4 h-4" />
                                   )}
+                                </button>
+                              ) : (
+                                <button
+                                  onClick={() => {
+                                    setExpandedTasks((prev) => ({
+                                      ...prev,
+                                      [task.task_id]: true,
+                                    }));
+                                    setAddingSubtaskFor(task.task_id);
+                                    setNewSubtaskName("");
+                                  }}
+                                  title="Add a subtask"
+                                  className="p-1 text-[var(--text-muted)] hover:text-brand-primary"
+                                >
+                                  <ListPlus className="w-3.5 h-3.5" />
                                 </button>
                               )}
                               <button
@@ -645,8 +790,7 @@ export function TaskChecklistPanel({
                           </div>
                         )}
 
-                        {(expandedTasks[task.task_id] ||
-                          task.subtasks?.length > 0) && (
+                        {showSubs(task) && (
                           <div className="ml-7 mt-2 space-y-1.5 border-l border-[var(--border-subtle)] pl-3">
                             {task.subtasks?.map(
                               (sub: any, subIndex: number) => (
@@ -810,6 +954,10 @@ export function TaskChecklistPanel({
                   onChange={(e) =>
                     setNewTaskForm({ ...newTaskForm, name: e.target.value })
                   }
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleAddTask(section.key);
+                    if (e.key === "Escape") setAddingTaskFor(null);
+                  }}
                   className="w-full h-8 px-2 bg-[var(--bg-surface)] border border-[var(--border-soft)] rounded-md outline-none text-xs font-bold text-[var(--text-main)]"
                 />
                 <textarea

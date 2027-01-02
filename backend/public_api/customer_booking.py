@@ -200,6 +200,20 @@ def page_data(booking):
         and store_flow.online_payments_enabled(booking),
         "cancel_reasons": CANCEL_REASONS,
         "free_cancel_days": getattr(store, "free_cancel_days", 7),
+        # Shown above "I agree" (fix list 9): what the deposit will be, how
+        # long there is to pay it, and the cancellation terms.
+        "terms": {
+            "deposit_percent": (store.deposit_percent if store is not None else 100),
+            "deposit": str(
+                booking.deposit_due
+                if booking.deposit_due is not None
+                else store_flow.deposit_for(
+                    total, store.deposit_percent if store is not None else 100
+                )
+            ),
+            "deposit_hours": store_flow.conf("deposit_hours"),
+            "free_cancel_days": getattr(store, "free_cancel_days", 7),
+        },
     }
 
 

@@ -17,6 +17,11 @@ import type {
   DebtRow,
   RepaymentRecord,
 } from "../../types";
+import {
+  ExpenseProof,
+  type PendingProof,
+  uploadPendingProof,
+} from "../ExpenseProof";
 
 /** Whether the signed-in user may record repayments (admins, or roles with
  * the payments module). Used to show "Pay back" in the expense pages. */
@@ -72,7 +77,7 @@ export function PayDebtModal({
   const [bankAccount, setBankAccount] = useState("");
   const [reference, setReference] = useState("");
   const [note, setNote] = useState("");
-  const [receipt, setReceipt] = useState<File | null>(null);
+  const [proof, setProof] = useState<PendingProof[]>([]);
   const [accounts, setAccounts] = useState<any[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -132,21 +137,19 @@ export function PayDebtModal({
         note: note.trim() || null,
         allocations: [{ kind, expense_id: expenseId, amount }],
       });
-      if (receipt) {
-        try {
-          await AttachmentService.upload(
-            "repayment",
-            res.data.repayment_id,
-            "payment_receipt",
-            receipt,
-          );
-        } catch (err) {
+      // Proof of payment (fix list 3): the payment stays even if it fails.
+      if (proof.length && res.data?.repayment_id) {
+        const failed = await uploadPendingProof(
+          "repayment",
+          res.data.repayment_id,
+          proof,
+        );
+        if (failed.length)
           setError(
-            `Payment saved, but the receipt didn't upload: ${apiError(err)}`,
+            `Payment saved, but the proof didn't save: ${failed.join(", ")}.`,
           );
-        }
       }
-      setReceipt(null);
+      setProof([]);
       setReference("");
       setNote("");
       await load();
@@ -298,20 +301,12 @@ export function PayDebtModal({
                   placeholder="Note (optional)"
                   className="w-full px-3 py-2 bg-[var(--bg-app)] border border-[var(--border-soft)] rounded-xl text-sm text-[var(--text-main)] outline-none focus:border-brand-primary resize-none"
                 />
-                <label className="flex items-center gap-2 px-3 h-11 rounded-xl border border-dashed border-[var(--border-soft)] bg-[var(--bg-app)] text-sm text-[var(--text-muted)] cursor-pointer hover:border-brand-primary">
-                  <Upload className="w-4 h-4 shrink-0" />
-                  <span className="truncate">
-                    {receipt
-                      ? receipt.name
-                      : "Attach payment receipt (optional)"}
-                  </span>
-                  <input
-                    type="file"
-                    accept="image/*,application/pdf"
-                    className="hidden"
-                    onChange={(e) => setReceipt(e.target.files?.[0] || null)}
-                  />
-                </label>
+                <ExpenseProof
+                  target="repayment"
+                  objectId={null}
+                  pending={proof}
+                  onPendingChange={setProof}
+                />
                 {error && (
                   <p className="text-xs font-bold text-rose-500">{error}</p>
                 )}
